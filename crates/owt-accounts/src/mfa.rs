@@ -923,7 +923,7 @@ impl Mfa {
         };
         if let Err(e) = notifier.notify(event).await {
             tracing::error!(
-                error = %e,
+                error = %owt_runtime::logging::scrub(e.as_ref()),
                 account = event.account,
                 event = event.name(),
                 "the owner could not be told of a second-factor event"
@@ -1071,7 +1071,7 @@ impl Mfa {
         .execute(pool)
         .await;
         if let Err(e) = done {
-            tracing::warn!(error = %e, "a TOTP secret could not be resealed");
+            tracing::warn!(error = %owt_runtime::logging::scrub(&e), "a TOTP secret could not be resealed");
         }
     }
 

@@ -232,7 +232,7 @@ impl Accounts {
                             }
                             Ok(Gate::Held) => Loaded::Anonymous,
                             Err(e) => {
-                                tracing::warn!(error = %e, "the session's second factor could not be checked");
+                                tracing::warn!(error = %owt_runtime::logging::scrub(&e), "the session's second factor could not be checked");
                                 Loaded::Unknown
                             }
                         }
@@ -245,7 +245,7 @@ impl Accounts {
                         Loaded::Anonymous
                     }
                     Err(e) => {
-                        tracing::warn!(error = %e, "the session's account could not be read");
+                        tracing::warn!(error = %owt_runtime::logging::scrub(&e), "the session's account could not be read");
                         Loaded::Unknown
                     }
                 }

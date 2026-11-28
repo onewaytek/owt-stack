@@ -381,7 +381,7 @@ async fn locked(
                     attempt,
                     attempts,
                     retry_in_ms = u64::try_from(pause.as_millis()).unwrap_or(u64::MAX),
-                    error = %e,
+                    error = %crate::logging::scrub(e.as_ref()),
                     "migration could not get its table lock in time; retrying"
                 );
                 tokio::time::sleep(pause).await;

@@ -1436,7 +1436,7 @@ async fn app_matches(admin: &Admin, term: &str) -> (Vec<i64>, Option<Notice>) {
     match find(term.to_owned()).await {
         Ok(ids) => (ids, None),
         Err(e) => {
-            tracing::warn!(error = ?e, "the app's admin search failed");
+            tracing::warn!(error = %owt_runtime::logging::scrub(e.as_ref()), "the app's admin search failed");
             let notice = Notice::error(admin.words.search_failed.replace("{what}", what));
             (Vec::new(), Some(notice))
         }
@@ -1752,7 +1752,7 @@ async fn show(
     let body = match admin.views.account(parts, &view) {
         // The secret is made and committed: a 500 would lose it.
         Err(e) if view.secret.is_some() => {
-            tracing::error!(error = ?e, "the app's admin page failed; showing the secret in Tailwind");
+            tracing::error!(error = %owt_runtime::logging::scrub(&e), "the app's admin page failed; showing the secret in Tailwind");
             Tailwind.account(parts, &view)
         }
         body => body,

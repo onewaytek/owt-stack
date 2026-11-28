@@ -72,8 +72,8 @@ owt-storage = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.15.2" 
 owt-audit = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.15.2" }
 owt-mail = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.15.2" }
 
-# The app's own: static files, request logs, compression.
-tower-http = { version = "0.7", features = ["fs", "trace", "compression-gzip", "compression-br"] }
+# The app's own: static files, compression. Request logs are owt_web::trace's.
+tower-http = { version = "0.7", features = ["fs", "compression-gzip", "compression-br"] }
 
 [dev-dependencies]
 owt-test = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.15.2" }
@@ -325,6 +325,7 @@ async fn account_epoch(pool: &sqlx::PgPool, user_id: i64) -> sqlx::Result<Option
 }
 
 pub fn router(key: cookie::Key, assets: Assets, cross_origin: CrossOrigin, pool: sqlx::PgPool) -> Router {
+    let ready_pool = pool.clone();
     // `__Host-`: browsers refuse a copy set over plain HTTP or by a sibling subdomain.
     let sessions = Sessions::<SessionData>::new(key, "__Host-session", Duration::from_hours(12), true)
         .validate_with(move |s: Presented<SessionData>| {
@@ -342,7 +343,9 @@ pub fn router(key: cookie::Key, assets: Assets, cross_origin: CrossOrigin, pool:
     // Report-only while the browser console is read for violations; enforcing
     // (drop `report_only`) is a step before launch, since report-only blocks nothing.
     let csp = Csp::new().report_only(true);
-    let routes = Router::new().route("/healthz", get(owt_web::healthz));
+    let routes = Router::new()
+        .route("/healthz", get(owt_web::healthz))
+        .route("/readyz", owt_web::readyz(ready_pool));
     // ... the app's routes ...
     let pages = Limits::default()
         .apply(routes)
@@ -354,6 +357,7 @@ pub fn router(key: cookie::Key, assets: Assets, cross_origin: CrossOrigin, pool:
         .layer(from_fn_with_state(csp, Csp::layer))
         .layer(from_fn(headers::private_by_default))
         .layer(from_fn(headers::security))
+        .layer(from_fn(owt_web::trace::request_span))
 }
 ```
 
@@ -509,7 +513,8 @@ timer, outside the limits so a timed-out request is recorded as the 503 it is; t
 error pages; the session layer, which seals nothing for a 5xx;
 `CrossOrigin`; then, around the routes and `/static` together, `Csp` (so error pages
 and refusals carry the nonce and the policy), the default cache policy, the security
-headers and, when asked, `noindex`. `/static` sits beside the routes, outside the
+headers, when asked, `noindex`, and outermost the request span
+(`owt_web::trace::request_span`, see "Request context in logs"). `/static` sits beside the routes, outside the
 session and the error pages, and so outside `Limits` and the timer: a static request
 has no deadline of its own and is absent from the duration metric. The session
 validator also runs outside the `Limits` deadline. Only the
@@ -851,7 +856,86 @@ logged. Only names are judged:
 * A `Debug` or `Display` value is not inspected. `info!(req = ?login)` prints every
   member of `login`, because the field is named `req`; wrap the members in `Sensitive`.
   An error's message prints whatever it contains (a unique violation names the
-  duplicate value), so log an error's code or kind where data may appear.
+  duplicate value), so log an error through `logging::scrub` (below).
+
+**Logging an error.** A Postgres error's `Debug` prints its DETAIL (`Key
+(email)=(…)`, `Failing row contains (…)`, every column of the row), and its message can
+quote a value (`invalid input syntax for type uuid: "…"`). `logging::scrub(&e)` wraps
+an error for a field: it prints the error and its causes like `anyhow`'s `{:#}`, except
+that a database error prints its kind, SQLSTATE code, constraint, schema, table and
+column and never its text, a decode, encode or protocol error prints its class only, a
+cause that repeats a database message further down the chain has it replaced, and text
+holding a `sqlx::Error` formatted into a string (`anyhow!("…: {e}")`) prints up to
+sqlx's `error returned from database: ` and no further. Any
+other error prints as its `Display` does, so it suits an error of unknown origin.
+`owt_web::Error`'s `Db` and `Internal` arms, the readiness route, and owt-stack's own
+jobs, queue, migrations and account code log through it.
+
+```rust,no_run
+use owt_runtime::logging::scrub;
+
+# async fn demo(pool: sqlx::PgPool) -> anyhow::Result<()> {
+if let Err(e) = sqlx::query("INSERT INTO members (email) VALUES ($1)")
+    .bind("ann@example.org")
+    .execute(&pool)
+    .await
+{
+    // database error: kind=UniqueViolation code=23505 constraint=members_email_key ...
+    tracing::warn!(error = %scrub(&e), "could not add a member");
+}
+let job: anyhow::Result<()> = Err(anyhow::anyhow!("boom").context("the nightly job"));
+if let Err(e) = job {
+    tracing::error!(error = %scrub(e.as_ref()), "job failed");
+}
+# Ok(()) }
+```
+
+Other text built before it is logged (`anyhow!("saving {row:?}")`, a value put in a
+message with `format!`) is out of its reach.
+
+### Request context in logs
+
+`owt_web::trace::request_span` opens one INFO span per request, `request`, with
+`method`, `route` and `request_id`, so every line logged inside the request (a
+`database error`, a refusal, the app's own) says which request it belongs to. `route`
+is the matched route template (`/login/link/{token}`), never the concrete path or the
+query, so a token or an id in the URL never reaches the log; an unmatched request logs
+`route=unmatched`. `request_id` is 16 hex digits generated per request (a client's
+`x-request-id` is replaced, not trusted), answered as the `x-request-id` header and put
+in the request's extensions as `owt_web::trace::RequestId`, so a 500 page can show it to
+quote. `status` and `latency_ms` are recorded on the span when the response is ready,
+which an OTLP export carries.
+
+`Stack::apply` mounts it outermost. An app composing by hand adds it last with
+`Router::layer` (after routing, where the matched route is known), and drops
+`tower_http::trace::TraceLayer::new_for_http()`: its span is DEBUG and records the
+whole URI, so `tower_http=debug` in a deployment writes every token and query string to
+the log. Never enable it outside development.
+
+### Readiness
+
+`owt_web::readyz(pool)` is a `GET` route answering `200 ok` while `SELECT 1` answers
+within `READY_TIMEOUT` (1 s) and `503 not ready` otherwise. An answer is reused for
+`READY_CACHE` (2 s), so a burst of probes costs one query, and a failure is quiet: one
+`warn` when the replica turns not ready and one `info` when it recovers, not a line per
+probe. The template's `readinessProbe` (and the chart's `probes.readinessPath`) point at
+`/readyz`; liveness and startup stay on the static `owt_web::healthz`, because a
+liveness probe that asks the database restarts every replica while the database is
+down. An app adopts it with one route:
+
+```rust,no_run
+use axum::{Router, routing::get};
+
+# fn demo(pool: sqlx::PgPool) -> Router {
+Router::new()
+    .route("/healthz", get(owt_web::healthz))
+    .route("/readyz", owt_web::readyz(pool))
+# }
+```
+
+An app whose copy of `app.yaml` or whose chart values predate this keeps `/healthz` for
+readiness until it serves `/readyz`; one on the chart that serves no `/readyz` sets
+`probes.readinessPath: /healthz`.
 
 With JSON output (production), `logging::init` also replaces the panic hook: a panic is
 logged as one `error` event with its `panic.location` and `thread.name`, and its payload
@@ -863,9 +947,10 @@ hook, payload and all, for development.
 
 Handlers return `owt_web::Result`. `NotFound` and internal errors carry a marker that
 the `error::error_pages` middleware swaps for the app's own pages; database errors are
-logged and never shown. `Error::unavailable(..)` is the 503 for a request the app
+logged through `logging::scrub` (code and constraint, never the row) and never shown. `Error::unavailable(..)` is the 503 for a request the app
 could not answer *for now* (a dependency down), distinct from a 500 fault in its code;
-it is marked for the app's page too and carries `Retry-After`.
+it is marked for the app's page too and carries `Retry-After`, and is logged as
+`warn` with the message in the field `why` (not `reason`, a word an app may redact).
 An app may keep its own error enum in its domain's words and convert it with
 `impl From<AppError> for owt_web::Error`.
 
@@ -6906,7 +6991,8 @@ What only the chart has:
 - `extraEnv`, `extraEnvFrom`, `extraVolumes`, `extraVolumeMounts` and
   `probes.{startupPath,readinessPath,livenessPath}`: the app container's additions,
   for an app whose copy of app.yaml added variables, a mounted CA or other health
-  paths. Variables come after the template's own; Secrets and ConfigMaps read whole
+  paths (`readinessPath` is `/readyz`, `owt_web::readyz`, by default; the others
+  `/healthz`). Variables come after the template's own; Secrets and ConfigMaps read whole
   come after `<name>-env`.
 - `persistence[]` (`name`, `size`, `storageClass`, `accessModes`, `mountPath`): a
   PersistentVolumeClaim `<name>-<entry>`, mounted in the app container at

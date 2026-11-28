@@ -1195,7 +1195,7 @@ async fn heard<A>(
             tracing::error!(
                 account,
                 provider = %provider,
-                error = %e,
+                error = %owt_runtime::logging::scrub(e.as_ref()),
                 "the app's {name} failed"
             );
             false
@@ -1251,7 +1251,7 @@ async fn callback<T: Social + SessionData>(
             return Ok(landing(back, "expired"));
         }
         Err(e) => {
-            tracing::warn!(provider = %provider, error = %e, "a provider sign-in failed");
+            tracing::warn!(provider = %provider, error = %owt_runtime::logging::scrub(&e), "a provider sign-in failed");
             return Ok(landing(back, "failed"));
         }
     };
@@ -1282,7 +1282,7 @@ async fn callback<T: Social + SessionData>(
         }
         // A redirect, not a 500, as for a connect (`connect`).
         Err(e) => {
-            tracing::error!(provider = %provider, error = %e, "a provider sign-in failed on the database");
+            tracing::error!(provider = %provider, error = %owt_runtime::logging::scrub(&e), "a provider sign-in failed on the database");
             return Ok(landing(&inner.sign_in_page, "failed"));
         }
     };
@@ -1366,7 +1366,7 @@ async fn connect(
             landing(&inner.connections_page, "failed")
         }
         Err(e) => {
-            tracing::error!(account = me.id, provider, error = %e, "connecting a provider failed");
+            tracing::error!(account = me.id, provider, error = %owt_runtime::logging::scrub(&e), "connecting a provider failed");
             landing(&inner.connections_page, "failed")
         }
     }

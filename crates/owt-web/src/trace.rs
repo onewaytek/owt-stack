@@ -1,0 +1,81 @@
+//! One INFO span per request, so every line a handler logs says which request it
+//! belongs to without saying what the request carried.
+//!
+//! [`request_span`] opens the span `request` with `method`, `route` and `request_id`,
+//! and records `status` when the response is ready. `route` is the matched route
+//! template ([`MatchedPath`], e.g. `/login/link/{token}`), never the concrete path or
+//! the query, so a token or an id in the URL never reaches the log; a request that
+//! matched no route logs `route=unmatched`. `request_id` is generated for each request
+//! (16 hex digits), answered as the `x-request-id` header and kept in the request's
+//! extensions as [`RequestId`], so an error page can show it to quote. A client's own
+//! `x-request-id` is not trusted and is replaced.
+//!
+//! Mount it with `Router::layer`, which runs it after routing, where [`MatchedPath`]
+//! is known; a layer wrapped around the router from outside sees no route.
+//!
+//! ```no_run
+//! use axum::{Router, middleware::from_fn, routing::get};
+//!
+//! let app: Router = Router::new()
+//!     .route("/items/{id}", get(|| async { "item" }))
+//!     .layer(from_fn(owt_web::trace::request_span));
+//! ```
+//!
+//! It replaces `tower_http::trace::TraceLayer::new_for_http()`, whose span is DEBUG
+//! and records the whole URI: enabling `tower_http=debug` in a deployment writes every
+//! token and query string to the log.
+
+use std::fmt::Write as _;
+use std::time::Instant;
+
+use axum::extract::{MatchedPath, Request};
+use axum::http::HeaderValue;
+use axum::middleware::Next;
+use axum::response::Response;
+use tracing::Instrument as _;
+
+/// The response header carrying the request id.
+pub const REQUEST_ID_HEADER: &str = "x-request-id";
+
+/// The id [`request_span`] gave this request, in the request's extensions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestId(pub String);
+
+impl RequestId {
+    fn generate() -> Self {
+        let n: u64 = rand::random();
+        let mut s = String::with_capacity(16);
+        let _ = write!(s, "{n:016x}");
+        Self(s)
+    }
+}
+
+/// Middleware body: see the [module documentation](self).
+pub async fn request_span(mut req: Request, next: Next) -> Response {
+    let id = RequestId::generate();
+    let route = req
+        .extensions()
+        .get::<MatchedPath>()
+        .map_or("unmatched", MatchedPath::as_str)
+        .to_owned();
+    let span = tracing::info_span!(
+        "request",
+        method = %req.method(),
+        route = %route,
+        request_id = %id.0,
+        status = tracing::field::Empty,
+        latency_ms = tracing::field::Empty,
+    );
+    req.extensions_mut().insert(id.clone());
+    let started = Instant::now();
+    let mut resp = next.run(req).instrument(span.clone()).await;
+    span.record("status", resp.status().as_u16());
+    span.record(
+        "latency_ms",
+        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+    );
+    if let Ok(v) = HeaderValue::from_str(&id.0) {
+        resp.headers_mut().insert(REQUEST_ID_HEADER, v);
+    }
+    resp
+}

@@ -1043,7 +1043,7 @@ impl Worker {
             let outcome = match self.queue.fail(&job, &error).await {
                 Ok(f) => outcome_of(f),
                 Err(e) => {
-                    tracing::warn!(queue = %self.queue.name, job = job_id, error = %e, "recording a panicked job failed");
+                    tracing::warn!(queue = %self.queue.name, job = job_id, error = %crate::logging::scrub(&e), "recording a panicked job failed");
                     "lost"
                 }
             };
@@ -1281,7 +1281,7 @@ async fn finish(queue: &Queue, job: &Claimed, result: Result<(), JobError>) -> &
             "lost"
         }
         (Ok(outcome), Err(error)) => {
-            tracing::warn!(queue = %name, job = job.id, attempt = job.attempt, outcome, error = %error, "a job failed");
+            tracing::warn!(queue = %name, job = job.id, attempt = job.attempt, outcome, error = %crate::logging::scrub(error.error.as_ref()), "a job failed");
             outcome
         }
         (Ok(outcome), Ok(())) => outcome,
