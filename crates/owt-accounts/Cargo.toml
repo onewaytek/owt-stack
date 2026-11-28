@@ -34,6 +34,7 @@ base64.workspace = true
 clap = { workspace = true, optional = true }
 owt-auth.workspace = true
 owt-web.workspace = true
+owt-runtime = { workspace = true, default-features = false }
 pulldown-cmark.workspace = true
 qrcode.workspace = true
 rand.workspace = true

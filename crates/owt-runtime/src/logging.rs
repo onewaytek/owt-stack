@@ -25,8 +25,8 @@
 //! * A `Debug` or `Display` value is not inspected. `info!(req = ?login)` prints every
 //!   member of `login`, and an error's message prints whatever it contains (a unique
 //!   violation names the duplicate value). Wrap struct members in [`Sensitive`], whose
-//!   `Debug` stays redacted inside a derived one, and log an error's code or kind
-//!   where data may appear in its message.
+//!   `Debug` stays redacted inside a derived one, and log an error through [`scrub`],
+//!   which prints a database error's code, kind and constraint and never its text.
 //! * With feature `otel`, span names, event names and status descriptions are
 //!   exported as written, like a message.
 //! * The list is a floor. A field named for something the list does not know is
@@ -37,6 +37,7 @@
 //! `OTEL_TRACES_SAMPLER*` variables).
 
 mod redaction;
+mod scrub;
 mod sensitive;
 
 use tracing::Subscriber;
@@ -47,6 +48,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer, fmt};
 
 pub use redaction::HEALTH_WORDS;
+pub use scrub::{Scrubbed, scrub};
 pub use sensitive::Sensitive;
 
 use redaction::{RedactingFields, RedactingJsonEvent, RedactingJsonFields, Redactor};

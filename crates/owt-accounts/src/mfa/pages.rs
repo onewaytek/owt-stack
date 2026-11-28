@@ -871,7 +871,7 @@ impl<T: MfaSession> MfaPages<T> {
                 && let Err(e) = recorder.record(request, event).await
             {
                 tracing::error!(
-                    error = %e,
+                    error = %owt_runtime::logging::scrub(e.as_ref()),
                     account = event.account,
                     event = event.name(),
                     "a second-factor event could not be recorded"

@@ -1323,7 +1323,7 @@ impl Policies {
         let asked = match asked {
             Ok(asked) => asked,
             Err(e) => {
-                tracing::error!(error = %e, "could not read the site policies an account accepted");
+                tracing::error!(error = %owt_runtime::logging::scrub(&e), "could not read the site policies an account accepted");
                 return next.run(req).await;
             }
         };

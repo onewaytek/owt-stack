@@ -531,7 +531,7 @@ pub async fn complete(pool: &sqlx::PgPool) -> sqlx::Result<Completed> {
     // sign-up, took the free name or address first), which a second look resolves.
     for id in std::mem::take(&mut done.failed) {
         if let Err(e) = complete_account(pool, id, &mut done).await {
-            tracing::error!(account = id, error = %e, "could not complete an account");
+            tracing::error!(account = id, error = %owt_runtime::logging::scrub(&e), "could not complete an account");
             done.failed.push(id);
         }
     }
@@ -588,7 +588,7 @@ pub async fn complete(pool: &sqlx::PgPool) -> sqlx::Result<Completed> {
         // Each name is one of DEFERRED's, never input.
         let sql = format!("ALTER TABLE {table} VALIDATE CONSTRAINT {constraint}");
         if let Err(e) = sqlx::query(sqlx::AssertSqlSafe(sql)).execute(pool).await {
-            tracing::warn!(constraint, error = %e, "a constraint does not hold for every row yet");
+            tracing::warn!(constraint, error = %owt_runtime::logging::scrub(&e), "a constraint does not hold for every row yet");
             validated = false;
         }
     }

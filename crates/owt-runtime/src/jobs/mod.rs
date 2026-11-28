@@ -399,7 +399,7 @@ impl Jobs {
                     }
                     Ok(None) => Outcome::Skipped,
                     Err(e) => {
-                        tracing::warn!(job = name, error = %e, "could not try the job's lock");
+                        tracing::warn!(job = name, error = %crate::logging::scrub(&e), "could not try the job's lock");
                         this.record(name, Outcome::Failed, None);
                         Outcome::Failed
                     }
@@ -455,7 +455,7 @@ impl Jobs {
                     }
                     Ok(None) => Outcome::Skipped,
                     Err(e) => {
-                        tracing::warn!(job = name, error = %e, "could not try the job's lock");
+                        tracing::warn!(job = name, error = %crate::logging::scrub(e.as_ref()), "could not try the job's lock");
                         this.record(name, Outcome::Failed, None);
                         Outcome::Failed
                     }
@@ -550,7 +550,7 @@ impl Jobs {
         let outcome = match joined {
             Ok(Ok(())) => Outcome::Ran,
             Ok(Err(e)) => {
-                tracing::error!(job = name, error = ?e, "background job failed");
+                tracing::error!(job = name, error = %crate::logging::scrub(e.as_ref()), "background job failed");
                 Outcome::Failed
             }
             Err(join) => {

@@ -471,7 +471,7 @@ async fn rechain(conn: &mut PgConnection) {
         return;
     }
     if let Err(e) = conn.execute("BEGIN").await {
-        tracing::error!(error = %e, "reopening a refused request's transaction failed");
+        tracing::error!(error = %owt_runtime::logging::scrub(&e), "reopening a refused request's transaction failed");
     }
 }
 

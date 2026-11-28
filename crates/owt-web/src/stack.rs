@@ -25,7 +25,10 @@
 //! 9. the default cache policy ([`headers::private_by_default`], or
 //!    [`headers::no_store_by_default`]);
 //! 10. [`headers::security`];
-//! 11. [`headers::noindex`], when asked for.
+//! 11. [`headers::noindex`], when asked for;
+//! 12. [`trace::request_span`](crate::trace::request_span), the INFO span every line
+//!     logged inside the request carries (method, matched route, request id), so a
+//!     refusal or an error page logs with it too.
 //!
 //! `owt-accounts` depends on this crate, so the account loader and the timer (in
 //! `owt-runtime`) are handed in as closures over the router: see
@@ -212,10 +215,11 @@ impl<T: SessionData> Stack<T> {
             app.layer(from_fn(headers::private_by_default))
         };
         let app = app.layer(from_fn(headers::security));
-        if self.noindex {
+        let app = if self.noindex {
             app.layer(from_fn(headers::noindex))
         } else {
             app
-        }
+        };
+        app.layer(from_fn(crate::trace::request_span))
     }
 }

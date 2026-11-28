@@ -1,8 +1,10 @@
 //! The error every handler returns, and its HTTP mapping.
 //!
 //! Messages in the client-facing variants are shown to the person, so write them for
-//! a person. Database and internal errors are logged with full fidelity and never
-//! leaked: the client sees a bare 500.
+//! a person. Database and internal errors are logged and never shown: the client sees a
+//! bare 500, and the log line goes through [`owt_runtime::logging::scrub`], so a
+//! database error is logged by its kind, SQLSTATE code, constraint, table and column,
+//! never by its message or detail (which carry the row's values).
 //!
 //! Site error pages are an app's business. A 404 or 500 built here carries the
 //! [`ErrorPage`] marker extension; [`error_pages`] swaps the body of a marked response
@@ -14,6 +16,7 @@ use axum::extract::Request;
 use axum::http::{StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Redirect, Response};
+use owt_runtime::logging::scrub;
 
 /// `Result` with [`Error`] as the default error.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -130,18 +133,19 @@ impl IntoResponse for Error {
             // Marked, so the app's shell draws it like its 500; `Retry-After` so a
             // client that honours it (and a cache) comes back, not away.
             Self::Unavailable(m) => {
-                tracing::warn!(reason = %m, "service unavailable");
+                // `why`, not `reason`: an app may redact `reason` as a word of its domain.
+                tracing::warn!(why = %m, "service unavailable");
                 let mut r = marked(status, m.into_owned());
                 r.headers_mut()
                     .insert(header::RETRY_AFTER, header::HeaderValue::from_static("5"));
                 r
             }
             Self::Db(e) => {
-                tracing::error!(error = ?e, "database error");
+                tracing::error!(error = %scrub(&e), "database error");
                 marked(status, "Server error")
             }
             Self::Internal(e) => {
-                tracing::error!(error = ?e, "request failed");
+                tracing::error!(error = %scrub(e.as_ref()), "request failed");
                 marked(status, "Server error")
             }
         }

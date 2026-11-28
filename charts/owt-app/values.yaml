@@ -63,7 +63,8 @@ extraVolumes: []
 extraVolumeMounts: []
 probes:
   startupPath: /healthz
-  readinessPath: /healthz
+  # owt_web::readyz; an app that serves no /readyz sets /healthz.
+  readinessPath: /readyz
   livenessPath: /healthz
 # The app container's CPU limit; empty sets none, so CPU-bound work bursts.
 cpuLimit: ""

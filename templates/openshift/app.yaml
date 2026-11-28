@@ -299,8 +299,11 @@ objects:
                 httpGet: {path: /healthz, port: http}
                 periodSeconds: 5
                 failureThreshold: 60
+              # Readiness asks the database (owt_web::readyz), so a replica whose
+              # pool is dead leaves the Service; liveness stays static, since a
+              # restart cures nothing while the database is down.
               readinessProbe:
-                httpGet: {path: /healthz, port: http}
+                httpGet: {path: /readyz, port: http}
                 periodSeconds: 10
               livenessProbe:
                 httpGet: {path: /healthz, port: http}
