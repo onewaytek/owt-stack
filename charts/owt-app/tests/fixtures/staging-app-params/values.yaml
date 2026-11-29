@@ -2,6 +2,7 @@ name: myapp
 namespace: myapp-staging
 image: {repository: ghcr.io/onewaytek/myapp, digest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
 memoryLimit: 256Mi
+terminationGracePeriodSeconds: 45
 database: {size: 1Gi}
 cnpgNamespace: openshift-operators
 postgresMajor: "18"

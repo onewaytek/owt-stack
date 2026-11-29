@@ -2,7 +2,9 @@
 //! belongs to without saying what the request carried.
 //!
 //! [`request_span`] opens the span `request` with `method`, `route` and `request_id`,
-//! and records `status` when the response is ready. `route` is the matched route
+//! and, when the response is ready, logs one INFO event `request done` inside it with
+//! `status` and `latency_ms`, so a plain log line says how each request ended, including ones that
+//! logged nothing else. `route` is the matched route
 //! template ([`MatchedPath`], e.g. `/login/link/{token}`), never the concrete path or
 //! the query, so a token or an id in the URL never reaches the log; a request that
 //! matched no route logs `route=unmatched`. `request_id` is generated for each request
@@ -63,17 +65,16 @@ pub async fn request_span(mut req: Request, next: Next) -> Response {
         method = %req.method(),
         route = %route,
         request_id = %id.0,
-        status = tracing::field::Empty,
-        latency_ms = tracing::field::Empty,
     );
     req.extensions_mut().insert(id.clone());
     let started = Instant::now();
     let mut resp = next.run(req).instrument(span.clone()).await;
-    span.record("status", resp.status().as_u16());
-    span.record(
-        "latency_ms",
-        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-    );
+    let status = resp.status().as_u16();
+    let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    // An event, not span fields: nothing prints a span's fields when it closes, and with
+    // OTLP the event travels as an event of the span, so the pair is exported once.
+    // Inside the span, the formatter prints method, route and request id with it.
+    span.in_scope(|| tracing::info!(status, latency_ms, "request done"));
     if let Ok(v) = HeaderValue::from_str(&id.0) {
         resp.headers_mut().insert(REQUEST_ID_HEADER, v);
     }

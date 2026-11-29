@@ -48,7 +48,7 @@ pub mod trace;
 pub mod ui;
 
 pub use error::{Error, ErrorPage, Result};
-pub use ready::{READY_CACHE, READY_TIMEOUT, readyz};
+pub use ready::{READY_ACQUIRE, READY_CACHE, READY_TIMEOUT, readyz};
 
 /// htmx request extractors and response headers (`HX-Request`, `HX-Push-Url`, ...).
 pub mod htmx {

@@ -903,8 +903,11 @@ query, so a token or an id in the URL never reaches the log; an unmatched reques
 `route=unmatched`. `request_id` is 16 hex digits generated per request (a client's
 `x-request-id` is replaced, not trusted), answered as the `x-request-id` header and put
 in the request's extensions as `owt_web::trace::RequestId`, so a 500 page can show it to
-quote. `status` and `latency_ms` are recorded on the span when the response is ready,
-which an OTLP export carries.
+quote. When the response is ready it logs one INFO event, `request done`, inside the span
+with `status` and `latency_ms`, so a plain log shows how each request ended (a 403, a 404
+or a timeout that logs nothing else included) next to its method, route and id. The
+fields are on the event, not the span, so an OTLP export carries them once, as an event
+of the span.
 
 `Stack::apply` mounts it outermost. An app composing by hand adds it last with
 `Router::layer` (after routing, where the matched route is known), and drops
@@ -914,11 +917,25 @@ the log. Never enable it outside development.
 
 ### Readiness
 
-`owt_web::readyz(pool)` is a `GET` route answering `200 ok` while `SELECT 1` answers
-within `READY_TIMEOUT` (1 s) and `503 not ready` otherwise. An answer is reused for
-`READY_CACHE` (2 s), so a burst of probes costs one query, and a failure is quiet: one
-`warn` when the replica turns not ready and one `info` when it recovers, not a line per
-probe. The template's `readinessProbe` (and the chart's `probes.readinessPath`) point at
+`owt_web::readyz(pool)` is a `GET` route answering `200 ok` while the database answers
+and `503 not ready` when it does not. The probe takes one connection from the app's own
+pool, waiting at most `READY_ACQUIRE` (250 ms), and runs `SELECT 1` on it for at most
+`READY_TIMEOUT` (1 s). It tells two failures apart:
+
+* **Busy:** every connection is in use and none came free within `READY_ACQUIRE`. The
+  replica is loaded, not cut off, and the answer is `200` (one `warn`, `busy`). A probe
+  that queued behind the load would read a spike as a dead database on every replica at
+  once, empty the Service of endpoints, and send the same load back to the replicas that
+  return.
+* **Down:** the pool cannot open a connection (the database refuses it, or the pool is
+  closed), or the query does not answer in time. The answer is `503`.
+
+The probe does not use a reserved connection, so a pool with no free connection for
+250 ms on every probe stays ready while it serves nothing; watch the pool's own metrics
+for that. One probe at a time queries: the others wait for its answer, which is reused
+for `READY_CACHE` (2 s), so a burst of requests to the public route costs one connection,
+not one each. A failure is quiet: one `warn` when the replica turns not ready or busy
+and one `info` when it recovers, not a line per probe. The template's `readinessProbe` (and the chart's `probes.readinessPath`) point at
 `/readyz`; liveness and startup stay on the static `owt_web::healthz`, because a
 liveness probe that asks the database restarts every replica while the database is
 down. An app adopts it with one route:
@@ -6966,6 +6983,7 @@ as an in-place major upgrade, so each environment states the major it runs.
 | `image.version` | (not rendered) | the release the digest names |
 | `port`, `replicas` | `8000`, `1` | `PORT`, `REPLICAS` |
 | `routeTimeout` | `30s` | `ROUTE_TIMEOUT` |
+| `terminationGracePeriodSeconds` | `30` | `TERMINATION_GRACE_PERIOD` |
 | `memoryLimit`, `cpuLimit` | `512Mi`, none | `MEMORY_LIMIT` |
 | `rustLog`, `sessionIdleTimeout` | `info`, `30m` | `RUST_LOG`, `SESSION_IDLE_TIMEOUT` |
 | `metricsNamespace`, `cnpgNamespace` | `openshift-user-workload-monitoring`, `openshift-operators` | `METRICS_NAMESPACE`, `CNPG_NAMESPACE` |
