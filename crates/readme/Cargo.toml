@@ -7,34 +7,32 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
-[dependencies]
+# The library is the README's text and compiles nothing of its own; doctests see
+# dev-dependencies, and as normal dependencies cargo warns that none is used.
+[dev-dependencies]
 anyhow.workspace = true
 askama.workspace = true
-clap.workspace = true
 axum = { workspace = true, features = ["tokio", "http1"] }
+clap.workspace = true
 cookie.workspace = true
 owt-accounts = { workspace = true, features = ["test-util", "cli", "redis", "passkeys"] }
+owt-audit = { workspace = true, features = ["cli", "s3"] }
 owt-auth = { workspace = true, features = ["jwt", "redis"] }
+owt-bus.workspace = true
+owt-change.workspace = true
 owt-crypt = { workspace = true, features = ["yubihsm"] }
+owt-mail.workspace = true
 owt-runtime = { workspace = true, features = ["redis"] }
+owt-storage.workspace = true
+owt-test.workspace = true
 owt-web.workspace = true
 redis.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 sqlx.workspace = true
-tokio.workspace = true
 time.workspace = true
+tokio.workspace = true
 tracing.workspace = true
-
-# Only the README's examples use these, and doctests see dev-dependencies: as normal
-# dependencies, nothing the library itself compiles uses them, and cargo warns.
-[dev-dependencies]
-owt-audit = { workspace = true, features = ["cli", "s3"] }
-owt-bus.workspace = true
-owt-change.workspace = true
-owt-storage.workspace = true
-owt-mail.workspace = true
-owt-test.workspace = true
 
 [lints]
 workspace = true

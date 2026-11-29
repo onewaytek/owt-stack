@@ -68,6 +68,11 @@ parameters:
     value: 30s
   - name: REPLICAS
     value: "1"
+  # How long a pod has between SIGTERM and SIGKILL: the drain (owt_runtime::serve) and
+  # the jobs' shutdown_grace must fit inside it. 30 is Kubernetes' own default.
+  - name: TERMINATION_GRACE_PERIOD
+    description: Seconds a pod has to shut down after SIGTERM.
+    value: "30"
   # The default is for a new app. An app whose cluster already exists passes the
   # major it runs on every apply (the tag of `oc get cluster.postgresql.cnpg.io
   # <name>-db -o jsonpath='{.spec.imageName}'`). A different one changes the
@@ -210,6 +215,7 @@ objects:
         metadata:
           labels: {app: "${NAME}"}
         spec:
+          terminationGracePeriodSeconds: ${{TERMINATION_GRACE_PERIOD}}
           # The app never calls the cluster API, so it holds no token for it.
           automountServiceAccountToken: false
           # The migrations, as the schema's owner, before the app starts: the binary's

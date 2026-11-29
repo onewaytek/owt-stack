@@ -34,6 +34,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       # The app never calls the cluster API, so it holds no token for it.
       automountServiceAccountToken: false
       initContainers:

@@ -22,6 +22,7 @@ image:
 
 port: 8000                 # PORT
 replicas: 1                # REPLICAS
+terminationGracePeriodSeconds: 30  # TERMINATION_GRACE_PERIOD
 routeTimeout: 30s          # ROUTE_TIMEOUT, with its unit
 memoryLimit: 512Mi         # MEMORY_LIMIT
 rustLog: info              # RUST_LOG

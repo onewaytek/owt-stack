@@ -227,3 +227,26 @@ async fn readyz_answers_from_the_database() {
     let out = buf.text();
     assert_eq!(out.matches("not ready").count(), 1, "{out}");
 }
+
+#[tokio::test]
+async fn readyz_counts_a_busy_pool_as_ready() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let buf = Buf::default();
+    let _guard = tracing::subscriber::set_default(subscriber(&buf));
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+    // The only connection is in use, so the probe cannot take one in time.
+    let held = pool.acquire().await.unwrap();
+    let app: Router = Router::new().route("/readyz", owt_web::readyz(pool.clone()));
+    let get = || Request::get("/readyz").body(Body::empty()).unwrap();
+    let resp = app.clone().oneshot(get()).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let out = buf.text();
+    assert_eq!(out.matches("busy").count(), 1, "{out}");
+    drop(held);
+}
