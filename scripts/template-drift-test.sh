@@ -3,7 +3,8 @@
 # README's "Scaffolding" says: it passes, and each kind of drift (a vendored file
 # edited or missing, a caller changed outside its `# owt:app` lines, another owt-stack
 # pin, a toolchain channel, a lint line, a dependency major) is refused. `just
-# templates` runs it; bash 4, git, awk and diff.
+# templates` runs it; bash 4, git, awk, diff and just. Also: a bare `just` in that app
+# lists the recipes.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -97,5 +98,14 @@ fresh; sed -i 's/^version = "1.40"/version = "2"/' "$work/app/Cargo.toml"
 expect refuse "a dotted-table dependency at another major"
 fresh; mkdir -p "$work/app/crates/x"; printf '[dependencies]\nanyhow = "2"\n' >"$work/app/crates/x/Cargo.toml"
 expect refuse "a member crate's dependency at another major"
+
+# A bare `just` in an app lists the recipes: owt.just's `default`, not the first recipe
+# of the importing justfile.
+fresh; cp "$here/templates/justfile" "$work/app/justfile"; printf 'deploy:\n    echo deployed\n' >>"$work/app/justfile"
+if out=$(just --justfile "$work/app/justfile" --working-directory "$work/app" 2>&1) && grep -q 'Available recipes' <<<"$out" && ! grep -q '^deployed$' <<<"$out"; then
+    echo "ok   a bare just lists the recipes"
+else
+    echo "FAIL a bare just lists the recipes: $out"; fails=$((fails + 1))
+fi
 
 [ "$fails" -eq 0 ] || { echo "$fails failure(s)"; exit 1; }

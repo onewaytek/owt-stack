@@ -5314,7 +5314,10 @@ version per lockfile.
 
 The app's `justfile` imports the shared recipes and holds only its own. A variable or
 recipe it defines replaces `owt.just`'s (`set allow-duplicate-variables` and
-`set allow-duplicate-recipes`, as `templates/justfile` sets them):
+`set allow-duplicate-recipes`, as `templates/justfile` sets them). A setting is not
+replaceable: `set shell` and `set dotenv-load` are `owt.just`'s, and setting either
+again in the app's `justfile` is an error. A bare `just` lists the recipes, whichever
+recipe the app defines first:
 
 ```just
 set allow-duplicate-recipes := true
@@ -5699,7 +5702,8 @@ jobs:
 - **rc releases nightly, or when dispatched** (`templates/workflows/rc-nightly.yml`):
   once a night, at a minute of the app's own, `promote-rc.yml` merges `main` into `rc`
   and dispatches the release on `rc` when the merge changed `rc`'s code or `rc`'s
-  tree differs from its newest rc tag's; otherwise nothing is built. PR promotions
+  tree differs from its newest rc tag's (its newest stable tag's, before the first rc
+  tag); otherwise nothing is built. PR promotions
   (`templates/workflows/rc.yml`) pass `dispatch-release: false` to `publish-rc.yml`,
   so a busy day of merges costs one rc image, not one per PR, and `release.yml` no
   longer runs on a push to `rc`. To test on the cluster now, cut one by hand:
