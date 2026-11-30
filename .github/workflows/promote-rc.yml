@@ -61,8 +61,11 @@ name: Promote to rc
 # when it ran (semantic-release refuses to release from a commit behind its branch;
 # release.yml then dispatches a fresh run, but a run that failed outright does not).
 # The test runs on every sync, even one that finds rc already containing main, so
-# each stable release also settles rc. With no rc tag at all it dispatches nothing
-# beyond the tree rule above.
+# each stable release also settles rc. An rc that has no rc tag yet (a channel just
+# started, whose promotions release nothing themselves under the nightly flow) is
+# compared with the newest stable tag it contains instead, so its first prerelease
+# is cut too. With no release tag at all it dispatches nothing beyond the tree rule
+# above.
 #
 # A branch's own checks don't check rc: two branches built beside each other can each
 # pass and still break rc together (two migrations taking one number merge without a
@@ -235,11 +238,15 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           # On a sync: whether HEAD carries code no rc release has (see the header),
-          # read by "Release rc". The newest rc tag by version that HEAD contains.
+          # read by "Release rc". The newest rc tag by version that HEAD contains, or,
+          # with no rc tag, the newest stable one.
           unreleased() {
             git fetch -q --no-tags origin '+refs/tags/v*:refs/tags/v*'
             local tag
             tag=$(git tag --merged HEAD --list 'v*-rc.*' --sort=-v:refname | sed -n 1p)
+            if [ -z "$tag" ]; then
+              tag=$(git tag --merged HEAD --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed -n 1p || true)
+            fi
             if [ -n "$tag" ] && [ "$(git rev-parse 'HEAD^{tree}')" != "$(git rev-parse "${tag}^{tree}")" ]; then
               echo "rc's tree differs from ${tag}'s: releasing rc"
               echo "unreleased=true" >> "$GITHUB_OUTPUT"
