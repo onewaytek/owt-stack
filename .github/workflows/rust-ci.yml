@@ -638,12 +638,16 @@ jobs:
           echo "services ${addrs[*]} did not accept connections within 60s" >&2
           exit 1
       # The checkout's rust-toolchain.toml channel when it has one (rustup would switch
-      # to it at the first cargo anyway), so the gate's clippy is the developer's.
+      # to it at the first cargo anyway), so the gate's clippy is the developer's; stable
+      # for a checkout without the file.
       - name: Toolchain
         id: toolchain
         shell: bash
         run: |
-          channel=$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust-toolchain.toml 2>/dev/null | head -1)
+          channel=
+          if [ -f rust-toolchain.toml ]; then
+            channel=$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust-toolchain.toml | head -1)
+          fi
           echo "channel=${channel:-stable}" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
         with:
