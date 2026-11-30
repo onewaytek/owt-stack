@@ -17,7 +17,11 @@
 set dotenv-load := true
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
+# `[default]`: a bare `just` lists the recipes, whichever recipe the importing justfile
+# defines first.
+#
 # List the recipes.
+[default]
 default:
     @just --list --unsorted
 

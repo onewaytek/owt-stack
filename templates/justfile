@@ -5,7 +5,9 @@
 #
 # A variable or recipe defined here replaces owt.just's of the same name: set
 # `migrate_command` for an app on owt-accounts' ledger, `test_threads` to cap the test
-# threads, or give `check` extra steps (keep owt.just's, then add the app's).
+# threads, or give `check` extra steps (keep owt.just's, then add the app's). A setting
+# is not replaceable: `set shell` and `set dotenv-load` are owt.just's, and setting
+# either here is an error.
 
 set allow-duplicate-recipes := true
 set allow-duplicate-variables := true
