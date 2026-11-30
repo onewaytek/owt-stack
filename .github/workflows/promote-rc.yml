@@ -10,7 +10,17 @@ name: Promote to rc
 #     uses: onewaytek/owt-stack/.github/workflows/promote-rc.yml@<commit>  # vX.Y.Z, the release the app uses
 #     with: {source: "${{ github.event.pull_request.head.ref }}", pr: "${{ github.event.pull_request.number }}"}
 #
-#   # release.yml, after a stable release on main:
+#   # rc-nightly.yml, once a night and on a dispatch (templates/workflows/): main into
+#   # rc, and rc released when its code moved since its newest rc tag. PR promotions
+#   # and the candidate flow then pass `dispatch-release: false`, so rc is released
+#   # (and its image built) at most nightly, or when the coordinator dispatches it.
+#   nightly:
+#     concurrency: {group: promote-rc, cancel-in-progress: false}
+#     permissions: {contents: write, actions: write, pull-requests: write}
+#     uses: onewaytek/owt-stack/.github/workflows/promote-rc.yml@<commit>  # vX.Y.Z
+#     with: {source: main, force-release: "${{ inputs.force || false }}"}
+#
+#   # release.yml, after a stable release on main (without rc-nightly.yml):
 #   sync-rc:
 #     needs: release
 #     if: github.ref_name == 'main'
@@ -130,6 +140,14 @@ on:
           publish-rc.yml's input of the name, which dispatches whenever it runs.
         type: boolean
         default: true
+      force-release:
+        description: >-
+          With dispatch-release, start the app's release workflow on rc even when
+          neither rule above holds: a manual rc cut (templates/workflows/rc-nightly.yml's
+          dispatch with `force`). semantic-release still releases only commits it finds
+          releasable since rc's last tag.
+        type: boolean
+        default: false
       release-workflow:
         description: The app's release workflow file, dispatched on rc.
         type: string
@@ -272,9 +290,9 @@ jobs:
           exit 1
       - name: Release rc
         if: >-
-          ${{ inputs.dispatch-release && !inputs.candidate
+          ${{ inputs.dispatch-release && !inputs.candidate && steps.merge.outcome == 'success'
           && ((steps.merge.outputs.changed == 'true' && steps.merge.outputs.content == 'true')
-          || steps.merge.outputs.unreleased == 'true') }}
+          || steps.merge.outputs.unreleased == 'true' || inputs.force-release) }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           WORKFLOW: ${{ inputs.release-workflow }}

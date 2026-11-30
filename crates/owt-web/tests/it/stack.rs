@@ -94,6 +94,21 @@ fn routes() -> Router {
             }),
         )
         .route("/transfer", post(|| async {}))
+        .route(
+            "/panic",
+            get(move |session: Session<Data>| async move {
+                touch(session);
+                if session_never_panics() {
+                    return Html("<p>unreachable</p>");
+                }
+                panic!("a handler bug");
+            }),
+        )
+}
+
+/// Keeps the panicking handler's return type a response.
+fn session_never_panics() -> bool {
+    std::hint::black_box(false)
 }
 
 fn stack() -> Stack<Data> {
@@ -329,4 +344,16 @@ async fn the_session_layer_sits_outside_the_limits() {
             .is_some_and(|c| c.starts_with("session=")),
         "a sign-out stands through the timeout"
     );
+}
+
+#[tokio::test]
+async fn a_panic_is_a_drawn_500_with_the_headers_and_the_session_kept() {
+    let app = stack().apply(routes());
+    let got = send(&app, "GET", "/panic", &[]).await;
+    assert_eq!(got.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(got.body, "<h1>500</h1>");
+    assert!(got.header("content-security-policy").is_some());
+    assert!(got.header("x-content-type-options").is_some());
+    // The app still answers after the panic.
+    assert_eq!(send(&app, "GET", "/", &[]).await.status, StatusCode::OK);
 }

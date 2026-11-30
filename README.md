@@ -35,8 +35,12 @@ Outside the crates:
 | `.github/workflows/ghcr-prune.yml` | reusable, a dry run unless told to delete: remove the app's untagged ghcr versions and all but its newest rc versions, never a release, a floating tag or a digest the deployments repository pins ("Actions storage") |
 | `renovate/base-images.json` | a Renovate preset: the base images pinned by digest in the Dockerfile and the `base-image` input, grouped, digest-only bumps automerged after 24 hours |
 | `scripts/bao-set.sh` | `env.sh` for OpenBao: writes an app environment's secrets from an `env.env` where `charts/owt-app`'s ExternalSecrets read them |
-| `templates/justfile`, `templates/compose.yaml` | the commands every app answers to (`just check`, `just db`, `just dev-db`, `just dev`, `just hooks`), and Postgres and Redis for them |
-| `templates/githooks/pre-push` | an app's `.githooks/pre-push`: `cargo fmt --check` and CI's commit-message rules before every push |
+| `templates/owt.just`, `templates/justfile`, `templates/compose.yaml` | the commands every app answers to (`just check`, `just audit`, `just db`, `just dev-db`, `just dev`, `just hooks`, `just drift`), vendored verbatim as `owt.just` and imported by the app's own `justfile`, and Postgres and Redis for them ("Scaffolding") |
+| `templates/githooks/pre-push` | an app's `.githooks/pre-push`: `cargo fmt --check`, CI's commit-message rules and the app's own `.githooks/pre-push.d/*` before every push |
+| `templates/rust-toolchain.toml`, `templates/owt-audit.toml`, `templates/lints.toml` | the toolchain pin (owt-stack's own), the advisories owt-stack's crates bring (owt-stack's `.cargo/audit.toml`, vendored as `.cargo/owt-audit.toml`), and the lint table every app's `Cargo.toml` carries |
+| `templates/workflows/` | the app's workflow callers (`ci`, `pr`, `rc`, `rc-nightly`, `release`, `image`, `requeue-rc`, `housekeeping`): verbatim but for lines ending in `# owt:app` and the owt-stack pin |
+| `templates/CLAUDE.md` | the skeleton of an app's `CLAUDE.md`: one heading set for every repository's orientation for agents |
+| `scripts/template-drift.sh` | the drift check `rust-ci.yml` runs (`template-drift`): an app's vendored scaffolding, lint table and shared dependency majors against the owt-stack commit its `Cargo.lock` pins |
 | `templates/vendor-js` | downloads the vendored browser files `vendor.pins` lists, refusing any hash mismatch |
 | `templates/dependabot.yml` | an app's `.github/dependabot.yml`: weekly `fix(deps)` pull requests for its crates and its npm packages, minors and patches grouped, and a monthly `ci(deps)` one for its action and workflow pins |
 | `templates/Dockerfile` | Red Hat Hummingbird images throughout: cargo-chef, an npm Tailwind stage, a minimal non-root glibc runtime that keeps a shell (with `templates/dockerignore`) |
@@ -508,9 +512,11 @@ its click counts as activity. Cross-origin protection needs no token here (see
 rest of the order the prose above implies, in the one correct order, so an app does not
 re-derive it (axum runs the layers in the reverse of the order they are written, and a
 mistake is silent). Innermost first: a marked `NotFound` fallback; the account loader,
-inside `Limits` so its database read counts against the deadline; `Limits`; the metrics
-timer, outside the limits so a timed-out request is recorded as the 503 it is; the
-error pages; the session layer, which seals nothing for a 5xx;
+inside `Limits` so its database read counts against the deadline; `Limits`; the panic
+catcher, which answers a panic in a handler or the loader with a marked 500 (logged at
+ERROR through `logging::scrub`) instead of dropping the connection; the metrics
+timer, outside the limits and the catcher so a timed-out or panicked request is
+recorded as the 503 or 500 it is; the error pages, which draw that 500 like any other; the session layer, which seals nothing for a 5xx;
 `CrossOrigin`; then, around the routes and `/static` together, `Csp` (so error pages
 and refusals carry the nonce and the policy), the default cache policy, the security
 headers, when asked, `noindex`, and outermost the request span
@@ -5261,7 +5267,7 @@ set `Sec-Fetch-Site: cross-site` on one to test the protection itself.
 
 ## Commands, CI, releases and deployment
 
-**Day to day:** copy `templates/justfile` and `templates/compose.yaml` into the app,
+**Day to day:** vendor the scaffolding (below) and copy `templates/compose.yaml` into the app,
 and `templates/dependabot.yml` as `.github/dependabot.yml`, so the app's action and
 workflow pins, crates and npm packages move by Dependabot's pull requests (crates and
 npm weekly as `fix(deps)`, each a patch release once merged; the pins monthly as
@@ -5282,7 +5288,53 @@ just dev          # the app, with the stylesheet rebuilt on change
 just check        # the gate: fmt, audit, clippy, rustdoc, .sqlx freshness, tests
 just test --test worlds
 just prepare      # regenerate .sqlx/ after changing a query
+just drift        # the vendored scaffolding against the owt-stack release Cargo.lock pins
 ```
+
+**Scaffolding:** the files every app shares are vendored from `templates/` at the
+release the app pins, verbatim, and checked: `rust-ci.yml`'s `template-drift` step
+(on by default) fetches owt-stack at the commit the app's `Cargo.lock` pins and runs
+`scripts/template-drift.sh` from it, which refuses every difference it finds;
+`just drift` runs the same check locally. An app adopting a release copies them again:
+
+| From `templates/` | To the app | Checked |
+|---|---|---|
+| `owt.just` | `owt.just` | byte for byte |
+| `githooks/pre-push` | `.githooks/pre-push` | byte for byte |
+| `rust-toolchain.toml` | `rust-toolchain.toml` | byte for byte (owt-stack's channel) |
+| `owt-audit.toml` | `.cargo/owt-audit.toml` | byte for byte |
+| `workflows/<name>.yml` | `.github/workflows/<name>.yml` | but for lines ending in `# owt:app`, and every owt-stack `uses:` pinned at the `Cargo.lock` commit; `ci.yml` required, the others when present |
+| `lints.toml` | `Cargo.toml`'s `[lints.*]` or `[workspace.lints.*]` | every line present with its value; the app may add its own |
+| `justfile`, `CLAUDE.md`, `dependabot.yml` | `justfile`, `CLAUDE.md`, `.github/dependabot.yml` | starting points, not checked |
+
+The check also refuses a dependency the app names directly (in any `Cargo.toml`
+outside `target/`) at another major than owt-stack's `[workspace.dependencies]`
+(`0.x` counts the minor), so `sha2`, `hmac`, `base64`, `rand` and the rest stay one
+version per lockfile.
+
+The app's `justfile` imports the shared recipes and holds only its own. A variable or
+recipe it defines replaces `owt.just`'s (`set allow-duplicate-variables` and
+`set allow-duplicate-recipes`, as `templates/justfile` sets them):
+
+```just
+set allow-duplicate-recipes := true
+set allow-duplicate-variables := true
+
+import 'owt.just'
+
+migrate_command := "SQLX_OFFLINE=true cargo run --locked -- migrate"  # an app on owt-accounts' ledger
+test_threads := "4"  # RUST_TEST_THREADS for `just test`, where pools time out under more
+
+# ---- app recipes ----
+```
+
+A workflow caller's app-specific values (the database, the binary, a cron minute of the
+app's own) sit on lines ending in `# owt:app`, and an input of the app's own is added
+the same way; everything else, comments included, is the template's. `just audit`
+passes each id in `.cargo/owt-audit.toml` to cargo-audit beside the app's own
+`.cargo/audit.toml`, which keeps only the advisories of the app's own dependencies.
+An app's extra pre-push checks are executables in `.githooks/pre-push.d/` (below), not
+edits to the hook.
 
 `just check` is the gate before every commit, and CI runs the same command, so the
 two lists of checks can't drift. Its first step, `just migrate`, applies the app's
@@ -5299,8 +5351,12 @@ every push it runs `cargo fmt --check` and lints each commit origin/main lacks b
 rules CI's commitlint applies (an allowed type, a lower-case subject unless it opens
 with a code identifier, a header of at most 120 characters), so what CI would refuse
 for either never leaves the machine. `git push --no-verify` skips it; `pre-push --lint`
-lints one message on stdin. This repository runs the same file from its own
-`.githooks/`, and `just ci-config` keeps the two copies identical and tests the lint.
+lints one message on stdin. Then it runs each executable file in
+`.githooks/pre-push.d/`, in name order, with the hook's arguments and the same ref
+lines on stdin; one that fails refuses the push (the rest still run). An app's own
+checks go there (`just doc`, a migration test), so the hook itself stays verbatim. This
+repository runs the same file from its own `.githooks/`, and `just ci-config` keeps the
+two copies identical and tests the lint and the extensions.
 
 **A database per worktree:** `just dev-db` creates a database named after the
 repository, the worktree's directory and a hash of the worktree's path (so same-named
@@ -5321,7 +5377,7 @@ the libraries' migrations and main's, and then the branch's own are applied with
 `just audit` audits every tracked `Cargo.lock`; in an export without `.git` (`git
 archive`), every `Cargo.lock` outside `target/` and `node_modules/`.
 
-App-specific recipes go below the template's `---- app recipes ----` line. The
+App-specific recipes go below `templates/justfile`'s `---- app recipes ----` line. The
 compose ports and database name come from the app's `.env` (`POSTGRES_PORT`,
 `POSTGRES_DB`, ...), so two apps' stacks can run side by side.
 
@@ -5530,7 +5586,8 @@ a minor release, `fix` and `perf` are a patch, `!` or a `BREAKING CHANGE` footer
 major (from 0.x too: a breaking change in 0.4.2 releases 1.0.0), and anything else
 releases nothing. `main` cuts stable releases, nightly and on a dispatch (not on every
 merge; see "Running CI less often"); an `rc` branch, if the app has one, cuts
-`X.Y.Z-rc.N` prereleases at each promotion. Each release is a `vX.Y.Z` tag, a GitHub release with
+`X.Y.Z-rc.N` prereleases nightly when it moved, and on a dispatch
+(`templates/workflows/rc-nightly.yml`, "The rc channel" below). Each release is a `vX.Y.Z` tag, a GitHub release with
 generated notes, and an image in ghcr. An app with its own `.releaserc` must keep the
 `publishCmd` that writes `version` and `channel` to `$GITHUB_OUTPUT`, or no image is
 built.
@@ -5540,11 +5597,11 @@ built.
 # .github/workflows/release.yml
 name: Release
 on:
-  push: {branches: [rc]}
   schedule: [{cron: "0 4 * * *"}]   # the stable release, nightly, on main; 4 is this
                                     # app's own hour (see below), no other app's
-  workflow_dispatch:          # promote-rc.yml and release.yml start rc releases this way;
-                              # a person dispatches a stable release on main
+  workflow_dispatch:          # rc-nightly.yml (promote-rc.yml) and release.yml start rc
+                              # releases this way; a person dispatches a stable release
+                              # on main, or an rc one with --ref rc
 # One run at a time per branch, none cancelled. The release job serialises itself;
 # this keeps a second push's ci and image jobs from running beside the first's release.
 concurrency: {group: "release-${{ github.ref_name }}", cancel-in-progress: false}
@@ -5639,8 +5696,21 @@ jobs:
       with: {version: "${{ inputs.version }}", floating-tags: "${{ inputs.floating-tags }}", bin: myapp}
       secrets: {SCCACHE_REDIS_PASSWORD: "${{ secrets.SCCACHE_REDIS_PASSWORD }}"}
   ```
+- **rc releases nightly, or when dispatched** (`templates/workflows/rc-nightly.yml`):
+  once a night, at a minute of the app's own, `promote-rc.yml` merges `main` into `rc`
+  and dispatches the release on `rc` when the merge changed `rc`'s code or `rc`'s
+  tree differs from its newest rc tag's; otherwise nothing is built. PR promotions
+  (`templates/workflows/rc.yml`) pass `dispatch-release: false` to `publish-rc.yml`,
+  so a busy day of merges costs one rc image, not one per PR, and `release.yml` no
+  longer runs on a push to `rc`. To test on the cluster now, cut one by hand:
+  `gh workflow run rc-nightly.yml` (the same rules), `gh workflow run rc-nightly.yml -f
+  force=true` (dispatch even when nothing moved; semantic-release still needs a
+  releasable commit since the last rc tag), or `gh workflow run release.yml --ref rc`.
+  The `rc` branch must exist: an app starting the channel creates it from `main`
+  (`git push origin origin/main:refs/heads/rc`).
 - **The rc channel** (optional): on each same-repository PR into `main`, once its
-  checks pass, merge the PR into `rc` and cut a prerelease. After each stable
+  checks pass, merge the PR into `rc` (with the nightly flow above, the prerelease
+  waits for the night or a dispatch; without it, each promotion cuts one). After each stable
   release, merge `main` back into `rc` (`sync-rc`). When the merge changes `rc`'s tree
   (a fix committed straight to `main`) it also releases `rc`; when it only joins the
   histories (the usual case: `rc` already carries its PRs, squashed into `main`) it
@@ -7312,6 +7382,22 @@ The router example under "Wiring an app" composes the layers; beyond it:
 
 ## Upgrading from 0.15
 
+- **Vendor the scaffolding** ("Scaffolding" under "Commands, CI, releases and
+  deployment"): `owt.just`, `.githooks/pre-push`, `rust-toolchain.toml`,
+  `.cargo/owt-audit.toml` and the workflow callers from `templates/`, the lint table
+  into `Cargo.toml`, and a `justfile` that imports `owt.just` and keeps only the app's
+  recipes. `rust-ci.yml`'s new `template-drift` step is on by default and fails until
+  they match; drop from `.cargo/audit.toml` the advisories `.cargo/owt-audit.toml` now
+  carries, move an app hook's extra checks into `.githooks/pre-push.d/`, and bring
+  shared dependencies to owt-stack's majors. `template-drift: false` defers it.
+- **rc builds nightly instead of on every promotion:** add `rc-nightly.yml`, pass
+  `dispatch-release: false` to `publish-rc.yml` (`rc.yml`), and drop `push: {branches:
+  [rc]}` and `sync-rc` from `release.yml` (the templates do all three).
+- **`Stack` catches panics** (a marked 500 instead of a dropped connection): an app on
+  `Stack` gets it with the pin; an app that orders the layers by hand moves to `Stack`
+  rather than adding `tower_http::catch_panic` itself.
+- **CI builds with the checkout's `rust-toolchain.toml` channel** when it has one,
+  instead of the latest stable.
 - **Copy `templates/justfile`'s `check` and `audit`.** `check` runs `audit` right after
   `fmt`, before anything compiles, so an advisory fails CI in seconds instead of after
   clippy, rustdoc and the sqlx check; `audit` reads every lockfile `git ls-files` finds

@@ -1,0 +1,58 @@
+# Artifact cleanup after each run and every six hours, and a weekly ghcr prune (a dry
+# run, or deleting on a dispatch with `delete`). Vendored from owt-stack's
+# templates/workflows/housekeeping.yml (see ci.yml's header for the drift rules); give
+# both crons minutes of the app's own, keeping the six-hourly one's `*/6` and the
+# weekly one's `* * 1`, which the jobs below tell them apart by.
+name: Housekeeping
+
+on:
+  workflow_run:
+    workflows: [Release, Image, PR, rc nightly]
+    types: [completed]
+  schedule:
+    - cron: "41 */6 * * *" # owt:app
+    - cron: "17 5 * * 1" # owt:app
+  pull_request:
+    paths: [.github/workflows/housekeeping.yml]
+  workflow_dispatch:
+    inputs:
+      delete:
+        description: Delete the ghcr versions the dry run lists
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  artifacts:
+    if: github.event_name == 'workflow_run' || contains(github.event.schedule, '*/6')
+    permissions:
+      actions: write
+    uses: onewaytek/owt-stack/.github/workflows/actions-cleanup.yml@PIN # vX.Y.Z
+    with:
+      run-id: ${{ github.event.workflow_run.id || '' }}
+
+  ghcr:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && !inputs.delete)
+      || endsWith(github.event.schedule, '* * 1')
+      || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    permissions:
+      contents: read
+      packages: read
+    uses: onewaytek/owt-stack/.github/workflows/ghcr-prune.yml@PIN # vX.Y.Z
+    secrets:
+      DEPLOY_APP_CLIENT_ID: ${{ secrets.DEPLOY_APP_CLIENT_ID }}
+      DEPLOY_APP_KEY: ${{ secrets.DEPLOY_APP_KEY }}
+
+  ghcr-delete:
+    if: github.event_name == 'workflow_dispatch' && inputs.delete
+    permissions:
+      contents: read
+      packages: write
+    uses: onewaytek/owt-stack/.github/workflows/ghcr-prune.yml@PIN # vX.Y.Z
+    with:
+      delete: true
+    secrets:
+      DEPLOY_APP_CLIENT_ID: ${{ secrets.DEPLOY_APP_CLIENT_ID }}
+      DEPLOY_APP_KEY: ${{ secrets.DEPLOY_APP_KEY }}

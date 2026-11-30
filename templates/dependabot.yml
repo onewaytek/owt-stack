@@ -17,6 +17,10 @@
 # them). Security alerts are a repository setting of their
 # own ("Dependabot alerts"), not this file's. An app with no package.json drops the
 # npm entry, or Dependabot reports a failed job for it each week.
+#
+# Cargo and npm version updates are off (`open-pull-requests-limit: 0`) until Renovate
+# (renovate/) takes them over: unattended weekly bumps moved apps' lockfiles ahead of
+# owt-stack's and left unmerged pull requests in rc. Security updates are unaffected.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -29,6 +33,7 @@ updates:
   - package-ecosystem: cargo
     directory: /
     schedule: {interval: weekly}
+    open-pull-requests-limit: 0
     # Dependabot counts every Cargo dependency as production (dev-dependencies too),
     # so a test-only update is a "fix(deps): ..." patch release like any other.
     commit-message: {prefix: fix, include: scope}
@@ -38,6 +43,7 @@ updates:
   - package-ecosystem: npm
     directory: /
     schedule: {interval: weekly}
+    open-pull-requests-limit: 0
     commit-message: {prefix: fix, include: scope}
     # The stylesheet's `github:onewaytek/owt-stack#vX.Y.Z` is a git dependency, whose
     # tags Dependabot does not order as versions: it proposes moving to an older tag.

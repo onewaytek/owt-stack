@@ -1,4 +1,4 @@
-# owt-stack's own commands (an app's start from templates/justfile instead).
+# owt-stack's own commands (an app's start from templates/justfile and owt.just instead).
 # `just check` is the gate before every commit, and CI runs it.
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
@@ -92,6 +92,7 @@ templates:
     bash scripts/deploy-pin-test.sh
     bash scripts/housekeeping-test.sh
     bash scripts/rust-ci-test.sh
+    bash scripts/template-drift-test.sh
 
 # charts/owt-app renders what templates/openshift renders, fixture by fixture, and its
 # schema refuses what it must (needs oc, helm, yq and jq; no cluster, no Rust). Not in
@@ -104,13 +105,16 @@ chart *cases:
 # should (scripts/renovate-test.sh); the pre-push hook is the same file in the app
 # template, passes and refuses what commitlint does (scripts/pre-push-test.sh), uses no
 # syntax newer than bash 3.2 (macOS's /bin/bash), and has commitlint.config.mjs's header
-# limit.
+# limit; scripts/template-drift.sh keeps to bash 3.2 too. The app scaffolding's copies
+# of owt-stack's own files (the toolchain pin, the audit ignores) are those files.
 ci-config:
     diff -u commitlint.config.mjs <(sed -n "/<<'JS'$/,/^ *JS$/p" .github/workflows/conventional-commits.yml | sed '1d;$d' | sed 's/^          //')
     bash scripts/renovate-test.sh
     diff -u .githooks/pre-push templates/githooks/pre-push
+    diff -u rust-toolchain.toml templates/rust-toolchain.toml
+    diff -u .cargo/audit.toml templates/owt-audit.toml
     bash scripts/pre-push-test.sh
-    ! grep -nE ',,}|\^\^}|declare -[aAlu]*A|mapfile|readarray|\$\{[A-Za-z_]+@|\|&|&>>|coproc|;;&|;&$' .githooks/pre-push scripts/pre-push-test.sh
+    ! grep -nE ',,}|\^\^}|declare -[aAlu]*A|mapfile|readarray|\$\{[A-Za-z_]+@|\|&|&>>|coproc|;;&|;&$' .githooks/pre-push scripts/pre-push-test.sh scripts/template-drift.sh
     grep -q "^header_max=$(sed -n 's/.*"header-max-length": \[2, "always", \([0-9]*\)\].*/\1/p' commitlint.config.mjs)$" .githooks/pre-push
 
 # image-check.yml's `build` and `scan` jobs are image.yml's: `build` but for the

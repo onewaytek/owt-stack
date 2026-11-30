@@ -1,0 +1,33 @@
+# The rc prerelease (X.Y.Z-rc.N, and its image): once a night, main is merged into rc
+# and rc is released when its code moved since its newest rc tag; nothing is built
+# otherwise. A dispatch does the same at once (`gh workflow run rc-nightly.yml`), and
+# `-f force=true` releases rc even when nothing moved (semantic-release still releases
+# only when rc has releasable commits since its last tag). Vendored from owt-stack's
+# templates/workflows/rc-nightly.yml (see ci.yml's header for the drift rules); give
+# the cron a minute of the app's own, after release.yml's.
+name: rc nightly
+
+on:
+  schedule:
+    - cron: "45 1 * * *" # owt:app
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Release rc even when its code is that of its newest rc tag
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  # In pr.yml's promote-rc group, on the job (as there), so it waits for a PR's
+  # promotion instead of racing it.
+  nightly:
+    concurrency: {group: promote-rc, cancel-in-progress: false}
+    permissions: {contents: write, actions: write, pull-requests: write}
+    uses: onewaytek/owt-stack/.github/workflows/promote-rc.yml@PIN # vX.Y.Z
+    with:
+      source: main
+      dispatch-release: true
+      force-release: ${{ inputs.force || false }}

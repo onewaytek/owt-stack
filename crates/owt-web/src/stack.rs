@@ -9,24 +9,28 @@
 //!    read counts against the request's deadline;
 //! 3. the [`Limits`] timeout and body cap, so a timed-out request is a 503 the
 //!    layers outside see;
-//! 4. the metrics timer ([`Stack::timer`]), outside the limits so it records the 503;
-//! 5. the error pages ([`Stack::error_pages`]), which draw the marked 404, 500 and 503;
-//! 6. the session layer, which opens the cookie before the loader reads it, and keeps
+//! 4. the panic catcher, which turns a panic in a handler or the account loader into
+//!    a marked 500 (logged at ERROR, scrubbed), so the connection gets an answer and
+//!    the layers outside see the 500;
+//! 5. the metrics timer ([`Stack::timer`]), outside the limits and the panic catcher
+//!    so it records the 503 and the 500;
+//! 6. the error pages ([`Stack::error_pages`]), which draw the marked 404, 500 and 503;
+//! 7. the session layer, which opens the cookie before the loader reads it, and keeps
 //!    the request's session through a 5xx (a sign-out aside);
-//! 7. [`CrossOrigin`], which refuses a foreign request before a session is opened.
+//! 8. [`CrossOrigin`], which refuses a foreign request before a session is opened.
 //!
 //! The static files ([`Stack::assets`]) sit beside those routes, outside the session
 //! and the error pages, and also outside the limits and the timer: a static request
 //! has no deadline of its own and is absent from the duration metric. Then everything
 //! is wrapped in:
 //!
-//! 8. [`Csp`], which mints the nonce the pages read (none under [`Csp::static_policy`]),
+//! 9. [`Csp`], which mints the nonce the pages read (none under [`Csp::static_policy`]),
 //!    and sends the policy with every response, the error pages and refusals included;
-//! 9. the default cache policy ([`headers::private_by_default`], or
-//!    [`headers::no_store_by_default`]);
-//! 10. [`headers::security`];
-//! 11. [`headers::noindex`], when asked for;
-//! 12. [`trace::request_span`](crate::trace::request_span), the INFO span every line
+//! 10. the default cache policy ([`headers::private_by_default`], or
+//!     [`headers::no_store_by_default`]);
+//! 11. [`headers::security`];
+//! 12. [`headers::noindex`], when asked for;
+//! 13. [`trace::request_span`](crate::trace::request_span), the INFO span every line
 //!     logged inside the request carries (method, matched route, request id), so a
 //!     refusal or an error page logs with it too.
 //!
@@ -34,12 +38,14 @@
 //! `owt-runtime`) are handed in as closures over the router: see
 //! [`accounts`](Stack::accounts).
 
+use std::any::Any;
 use std::sync::Arc;
 
 use axum::Router;
 use axum::http::StatusCode;
 use axum::middleware::{from_fn, from_fn_with_state};
-use axum::response::Html;
+use axum::response::{Html, IntoResponse, Response};
+use tower_http::catch_panic::CatchPanicLayer;
 
 use crate::assets::Assets;
 use crate::csrf::CrossOrigin;
@@ -192,6 +198,7 @@ impl<T: SessionData> Stack<T> {
             pages = wrap(pages);
         }
         pages = self.limits.apply(pages);
+        pages = pages.layer(CatchPanicLayer::custom(panicked));
         if let Some(wrap) = self.timer {
             pages = wrap(pages);
         }
@@ -222,4 +229,23 @@ impl<T: SessionData> Stack<T> {
         };
         app.layer(from_fn(crate::trace::request_span))
     }
+}
+
+/// A panic's payload, as text: the `&str` or `String` that `panic!` and `unwrap` carry.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct Panic(String);
+
+/// The answer to a request whose handler panicked: a marked 500, which the error pages
+/// draw like any other, and an ERROR line through [`Error::Internal`] (scrubbed, as a
+/// payload often carries an `unwrap`ped error's `Debug`).
+fn panicked(payload: Box<dyn Any + Send + 'static>) -> Response {
+    let text = match payload.downcast::<String>() {
+        Ok(text) => *text,
+        Err(payload) => payload
+            .downcast_ref::<&str>()
+            .map_or("a payload that is not text", |s| *s)
+            .to_owned(),
+    };
+    Error::Internal(anyhow::Error::new(Panic(text)).context("handler panicked")).into_response()
 }

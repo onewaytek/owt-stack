@@ -1,0 +1,47 @@
+# The app's checks, called by pr.yml, rc.yml and release.yml. Vendored from owt-stack's
+# templates/workflows/ci.yml: every line but those ending in `# owt:app` must match the
+# owt-stack release the app pins (rust-ci.yml's template drift check), and `@PIN`
+# stands for that release's commit (`uses: ...@<commit> # vX.Y.Z`). Add the app's own
+# rust-ci.yml inputs as lines ending in `# owt:app`.
+name: CI
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit to check; empty for the one that started the workflow.
+        type: string
+        default: ""
+      diff-base:
+        description: >-
+          What `ref` is compared with for skip-unbuilt (rc.yml passes the candidate's
+          base); empty for the event's own base.
+        type: string
+        default: ""
+    outputs:
+      code:
+        description: >-
+          rust-ci.yml's `code`: "false" when the change builds nothing (skip-unbuilt),
+          which pr.yml's rc reads so such a change waits for the next nightly rc.
+        value: "${{ jobs.checks.outputs.code }}"
+      gate:
+        description: >-
+          rust-ci.yml's gate, set when the checks passed: publish-rc.yml records it so
+          rc's release skips the checks of the commit it moves rc to.
+        value: "${{ jobs.checks.outputs.gate }}"
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    uses: onewaytek/owt-stack/.github/workflows/rust-ci.yml@PIN # vX.Y.Z
+    secrets:
+      SCCACHE_REDIS_PASSWORD: ${{ secrets.SCCACHE_REDIS_PASSWORD }}
+    with:
+      ref: ${{ inputs.ref }}
+      skip-unbuilt: true
+      diff-base: ${{ inputs.diff-base }}
+      check-command: just check
+      database: myapp # owt:app
+      postgres-major: "18" # owt:app

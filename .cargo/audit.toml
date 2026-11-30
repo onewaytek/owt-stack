@@ -1,4 +1,10 @@
 # `cargo audit` (run in CI). Each ignored advisory says why it doesn't apply.
+#
+# These are the advisories that arrive through the owt-* crates. Apps vendor this file
+# verbatim as .cargo/owt-audit.toml (templates/owt-audit.toml, kept identical by
+# `just ci-config`), and owt.just's `audit` passes each id to cargo-audit beside the
+# app's own .cargo/audit.toml; one whose crate is not in an app's lockfile changes
+# nothing there.
 
 [advisories]
 ignore = [
