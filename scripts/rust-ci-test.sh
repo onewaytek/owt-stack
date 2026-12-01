@@ -11,7 +11,8 @@
 # token in it verifies; a bare ref, another key, audience, repository, workflow or age,
 # and unreachable keys all run the checks. Tokens are signed with a key made here.
 # Last, the Toolchain step's channel with and without a rust-toolchain.toml, and
-# promote-rc.yml's `unreleased` against rc and stable tags in a local origin.
+# promote-rc.yml's `assess` (unreleased code, a releasable commit) against rc and stable
+# tags in a local origin.
 # `just templates` runs it; it needs bash 4, git 2.44 and Node 18 (on PATH, or the
 # Actions runner's own, which a job container sees under /__e).
 set -euo pipefail
@@ -253,14 +254,18 @@ want=$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$here/../rust-toolchain.toml")
 check "toolchain: the checkout's channel" "$(toolchain "$work/pinned")" "channel=$want"
 check "toolchain: stable without rust-toolchain.toml" "$(toolchain "$work/unpinned")" "channel=stable"
 
-# promote-rc.yml's `unreleased` (the sync's "rc carries code no rc release has"): the
-# newest rc tag rc contains, and the newest stable tag for an rc with no rc tag yet.
+# promote-rc.yml's `last_tag` and `assess` on a sync (the "Release rc" step's rule for a
+# merge that changed nothing): rc carries code no rc release has, against the newest rc
+# tag rc contains (the newest stable tag for an rc with no rc tag yet), and a releasable
+# commit came since that tag. Both must hold to release.
 {
-    awk '/^          unreleased\(\) \{$/ { on = 1 } on { sub(/^          /, ""); print } on && /^\}$/ { exit }' \
+    awk '/^          last_tag\(\) \{$/ { on = 1 } on { sub(/^          /, ""); print }
+         /^assess\(\) \{$/ { last = 1 } on && last && /^\}$/ { exit }' \
         "$wf/promote-rc.yml"
-    echo unreleased
+    echo SRC=main
+    echo assess
 } >"$work/unreleased.sh"
-grep -q '^}$' "$work/unreleased.sh" || { echo "no unreleased function found" >&2; exit 1; }
+grep -q '^assess() {$' "$work/unreleased.sh" || { echo "no assess function found" >&2; exit 1; }
 rcrepo="$work/rc-origin"
 git init -q -b main "$rcrepo"
 git -C "$rcrepo" commit -q --allow-empty -m "feat: one"
@@ -268,7 +273,8 @@ unreleased() {
     rm -rf "$work/rc-clone" && git clone -q --no-tags "$rcrepo" "$work/rc-clone" 2>/dev/null
     (cd "$work/rc-clone" && git checkout -q rc && : >"$work/unreleased.out" &&
         GITHUB_OUTPUT="$work/unreleased.out" bash -euo pipefail "$work/unreleased.sh" >/dev/null &&
-        { grep -q '^unreleased=true$' "$work/unreleased.out" && echo release || echo nothing; }) || echo failed
+        { grep -q '^unreleased=true$' "$work/unreleased.out" && grep -q '^releasable=true$' "$work/unreleased.out" &&
+            echo release || echo nothing; }) || echo failed
 }
 git -C "$rcrepo" branch rc
 check "unreleased: no release tag at all dispatches nothing" "$(unreleased)" nothing
@@ -281,6 +287,15 @@ git -C "$rcrepo" tag v1.1.0-rc.1 rc
 check "unreleased: rc at its newest rc tag dispatches nothing" "$(unreleased)" nothing
 echo b >"$rcrepo/b" && git -C "$rcrepo" add b && git -C "$rcrepo" commit -q -m "feat: b"
 check "unreleased: rc ahead of its newest rc tag releases" "$(unreleased)" release
+git -C "$rcrepo" tag v1.1.0-rc.2 rc
+echo c >"$rcrepo/c" && git -C "$rcrepo" add c && git -C "$rcrepo" commit -q -m "chore(release): 1.1.0"
+echo d >"$rcrepo/d" && git -C "$rcrepo" add d && git -C "$rcrepo" commit -q -m "docs: d"
+check "releasable: rc ahead by chore(release) and docs only dispatches nothing" "$(unreleased)" nothing
+git -C "$rcrepo" commit -q --allow-empty -m "ci!: drop a runner"
+check "releasable: a breaking ci! commit releases" "$(unreleased)" release
+git -C "$rcrepo" tag v2.0.0-rc.1 rc
+echo e >"$rcrepo/e" && git -C "$rcrepo" add e && git -C "$rcrepo" commit -q -m "test: e" -m "BREAKING CHANGE: f"
+check "releasable: a BREAKING CHANGE footer releases" "$(unreleased)" release
 
 [ "$fails" = 0 ] || { echo "$fails rust-ci test(s) failed"; exit 1; }
 echo "rust-ci tests passed"
