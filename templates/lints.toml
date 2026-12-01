@@ -2,7 +2,8 @@
 # line below under `[workspace.lints.rust]` / `[workspace.lints.clippy]` (or
 # `[lints.rust]` / `[lints.clippy]` in a single-crate app), with the same value;
 # rust-ci.yml's template drift check refuses a missing or changed line. An app may
-# add lines of its own (more pedantic allows), each with why.
+# add lines of its own (more pedantic allows), each with why; never a group-level allow
+# (`all`, `pedantic`, `nursery`, ...), which the check refuses.
 [lints.rust]
 unsafe_code = "forbid"
 

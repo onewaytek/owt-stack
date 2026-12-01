@@ -5305,13 +5305,14 @@ release the app pins, verbatim, and checked: `rust-ci.yml`'s `template-drift` st
 | `githooks/pre-push` | `.githooks/pre-push` | byte for byte |
 | `rust-toolchain.toml` | `rust-toolchain.toml` | byte for byte (owt-stack's channel) |
 | `owt-audit.toml` | `.cargo/owt-audit.toml` | byte for byte |
-| `workflows/<name>.yml` | `.github/workflows/<name>.yml` | but for lines ending in `# owt:app`, and every owt-stack `uses:` pinned at the `Cargo.lock` commit; `ci.yml` required, the others when present |
-| `lints.toml` | `Cargo.toml`'s `[lints.*]` or `[workspace.lints.*]` | every line present with its value; the app may add its own |
+| `workflows/<name>.yml` | `.github/workflows/<name>.yml` (or `.yaml`) | but for lines ending in `# owt:app`, and every owt-stack `uses:` (in any `*.yml` or `*.yaml` workflow) pinned at the `Cargo.lock` commit; `ci.yml` required, the others when present |
+| `lints.toml` | `Cargo.toml`'s `[lints.*]` or `[workspace.lints.*]` | every line present with its value; the app may add single-lint allows of its own, never a group-level one (`all`, `pedantic`, `correctness`, `suspicious`, `style`, `complexity`, `perf`, `cargo`, `nursery`, `restriction`, rust's `warnings`), in any `Cargo.toml`; with `[workspace.lints.*]`, every member crate (and a root package) carries `[lints] workspace = true` |
 | `justfile`, `CLAUDE.md`, `dependabot.yml` | `justfile`, `CLAUDE.md`, `.github/dependabot.yml` | starting points, not checked |
 
 The check also refuses a dependency the app names directly (in any `Cargo.toml`
 outside `target/`) at another major than owt-stack's `[workspace.dependencies]`
-(`0.x` counts the minor), so `sha2`, `hmac`, `base64`, `rand` and the rest stay one
+(`0.x` counts the minor; a renamed dependency, `package = "..."`, counts as the
+package it names), so `sha2`, `hmac`, `base64`, `rand` and the rest stay one
 version per lockfile.
 
 The app's `justfile` imports the shared recipes and holds only its own. A variable or
