@@ -34,8 +34,16 @@
 //! in production: a superuser skips every policy, `FORCE ROW LEVEL SECURITY`
 //! included, so a migration that reads a forced table sees every row under a
 //! superuser and none, or only its policy's, as the owner. The role can create in its
-//! schema only: a migration that needs a superuser (an untrusted extension, a role)
-//! fails, as it would for a deployment's owner. The role is dropped with the schema.
+//! schema, and holds `CREATE` on the database, so a trusted extension installs
+//! (`CREATE EXTENSION IF NOT EXISTS pgcrypto SCHEMA public`); a migration that needs a
+//! superuser (an untrusted extension, a role) fails, as it would for a deployment's
+//! owner. The role is dropped with the schema; an extension it installed outside the
+//! schema passes to `DATABASE_URL`'s role and stays. A role left behind (its schema
+//! never created) is swept with the schemas.
+//!
+//! The owner applies to `TestSchema` only: `#[sqlx::test]` connects as `DATABASE_URL`'s
+//! role and ignores `OWT_TEST_OWNER`. A suite on `#[sqlx::test]` that wants the owner
+//! takes a `TestSchema` in the test instead.
 //!
 //! [`TestSchema::close`] drops the schema; dropping the value does the same from a
 //! thread of its own. Both end the pool's server sessions (found by
@@ -168,15 +176,21 @@ async fn drop_schema(conn: &mut PgConnection, name: &str) -> Result<(), sqlx::Er
     )))
     .execute(&mut *conn)
     .await?;
-    // The owner role of `create_owned`, when there is one: what it still owns or holds
-    // in this database goes first. A failure leaves a role that owns nothing.
+    // The owner role of `create_owned`, when there is one. What it still owns outside
+    // the schema (an extension it created in `public`) passes to the session user, so
+    // it stays installed for other schemas as a superuser's would; then its grants go,
+    // and the role. A failure leaves a role that owns nothing.
     let owned: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)")
             .bind(name)
             .fetch_one(&mut *conn)
             .await?;
     if owned {
-        for sql in [format!("DROP OWNED BY {name}"), format!("DROP ROLE {name}")] {
+        for sql in [
+            format!("REASSIGN OWNED BY {name} TO CURRENT_USER"),
+            format!("DROP OWNED BY {name}"),
+            format!("DROP ROLE {name}"),
+        ] {
             if let Err(e) = sqlx::query(sqlx::AssertSqlSafe(sql))
                 .execute(&mut *conn)
                 .await
@@ -204,12 +218,15 @@ async fn clean_up(admin: &PgConnectOptions, name: &str, limit: Duration) {
 }
 
 /// Drop `own` if a dead process left it, and the schemas of checkout `tag` whose
-/// process is not running, in both cases only when no session uses them.
+/// process is not running, in both cases only when no session uses them; likewise an
+/// owner role whose schema was never created (or whose drop failed).
 async fn sweep(conn: &mut PgConnection, tag: &str, own: &str) {
     let me = std::process::id();
     let found: Vec<String> = sqlx::query_scalar(
         "SELECT nspname::text FROM pg_namespace n WHERE nspname LIKE $1 \
-         AND NOT EXISTS (SELECT 1 FROM pg_stat_activity a WHERE a.application_name = n.nspname)",
+         AND NOT EXISTS (SELECT 1 FROM pg_stat_activity a WHERE a.application_name = n.nspname) \
+         UNION SELECT rolname::text FROM pg_roles r WHERE rolname LIKE $1 \
+         AND NOT EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspname = r.rolname)",
     )
     .bind(format!("owt\\_test\\_{tag}\\_%"))
     .fetch_all(&mut *conn)
@@ -289,11 +306,19 @@ impl TestSchema {
         if owned {
             // A role named as the schema, made before it so the schema is created
             // owned; the session user (`DATABASE_URL`'s) is granted it to `SET ROLE`.
+            // `CREATE` on the database lets it install a trusted extension, as a
+            // deployment's owner of its database can.
+            let database: String = sqlx::query_scalar("SELECT current_database()::text")
+                .fetch_one(&mut conn)
+                .await
+                .expect("the server names its database");
+            let database = database.replace('"', "\"\"");
             for sql in [
                 format!(
                     "CREATE ROLE {name} NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB"
                 ),
                 format!("GRANT {name} TO CURRENT_USER"),
+                format!("GRANT CREATE ON DATABASE \"{database}\" TO {name}"),
                 format!("CREATE SCHEMA {name} AUTHORIZATION {name}"),
             ] {
                 sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -460,6 +485,14 @@ mod tests {
             .ok()
             .filter(|u| !u.is_empty())?;
         Some(PgConnectOptions::from_str(&url).unwrap())
+    }
+
+    async fn role_count(conn: &mut PgConnection, name: &str) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM pg_roles WHERE rolname = $1")
+            .bind(name)
+            .fetch_one(conn)
+            .await
+            .unwrap()
     }
 
     async fn schema_count(admin: &PgConnectOptions, name: &str) -> i64 {
@@ -714,5 +747,66 @@ mod tests {
             .expect("set");
         assert_eq!(schema_count(&admin, &leaked).await, 0);
         db.close().await;
+    }
+
+    /// A role whose schema was never created (a refused `CREATE SCHEMA`, a process
+    /// killed in between) goes with the next sweep.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn creating_sweeps_a_dead_process_role() {
+        let Some(admin) = admin() else {
+            return;
+        };
+        let leaked = schema_name(
+            &host_name(),
+            env!("CARGO_MANIFEST_DIR"),
+            u32::MAX - 2,
+            process_nonce(),
+            0,
+        );
+        let mut conn = PgConnection::connect_with(&admin).await.unwrap();
+        if role_count(&mut conn, &leaked).await == 0 {
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE ROLE {leaked} NOLOGIN")))
+                .execute(&mut conn)
+                .await
+                .unwrap();
+        }
+        let db = TestSchema::create(env!("CARGO_MANIFEST_DIR"))
+            .await
+            .expect("set");
+        assert_eq!(role_count(&mut conn, &leaked).await, 0);
+        db.close().await;
+    }
+
+    /// The owner installs a trusted extension in `public`; it outlives the owner's
+    /// schema and role, as one a superuser installed does.
+    #[tokio::test]
+    async fn an_owner_installs_a_trusted_extension_that_stays() {
+        let Some(owned) = TestSchema::create_owned(env!("CARGO_MANIFEST_DIR")).await else {
+            return;
+        };
+        let admin = owned.admin.clone();
+        let mut conn = PgConnection::connect_with(&admin).await.unwrap();
+        let installed = "SELECT count(*) FROM pg_extension WHERE extname = 'seg'";
+        let before: i64 = sqlx::query_scalar(installed)
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        sqlx::query("CREATE EXTENSION IF NOT EXISTS seg SCHEMA public")
+            .execute(owned.pool())
+            .await
+            .expect("the owner installs a trusted extension");
+        owned.close().await;
+        let after: i64 = sqlx::query_scalar(installed)
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(after, 1, "the extension stays");
+        if before == 0 {
+            // Another test's run may hold it now; IF EXISTS and a refusal both suffice.
+            let _ = sqlx::query("DROP EXTENSION IF EXISTS seg")
+                .execute(&mut conn)
+                .await;
+        }
     }
 }
