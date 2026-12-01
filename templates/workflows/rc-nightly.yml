@@ -1,8 +1,8 @@
 # The rc prerelease (X.Y.Z-rc.N, and its image): once a night, main is merged into rc
-# and rc is released when its code moved since its newest rc tag; nothing is built
-# otherwise. A dispatch does the same at once (`gh workflow run rc-nightly.yml`), and
-# `-f force=true` releases rc even when nothing moved (semantic-release still releases
-# only when rc has releasable commits since its last tag). Vendored from owt-stack's
+# and rc is released when its code moved since its newest rc tag and a releasable
+# commit (feat, fix, perf, revert, `!`) came with it; nothing is built otherwise. A dispatch does the same at once (`gh workflow run rc-nightly.yml`), and
+# `-f force=true` dispatches the release even when nothing moved (semantic-release
+# still releases only when rc has releasable commits since its last tag). Vendored from owt-stack's
 # templates/workflows/rc-nightly.yml (see ci.yml's header for the drift rules); give
 # the cron a minute of the app's own, after release.yml's.
 name: rc nightly
@@ -21,10 +21,13 @@ permissions:
   contents: read
 
 jobs:
-  # In pr.yml's promote-rc group, on the job (as there), so it waits for a PR's
-  # promotion instead of racing it.
+  # A group of its own, not pr.yml's promote-rc: GitHub keeps one pending job per
+  # group, so a PR promotion arriving while the nightly waited there cancelled it, and
+  # nothing ran it again. Beside the promotions, its push to rc retries when it races
+  # one, and a candidate it moves rc under is refused by publish-rc.yml and re-run
+  # by requeue-rc.yml, so no work is lost either way.
   nightly:
-    concurrency: {group: promote-rc, cancel-in-progress: false}
+    concurrency: {group: rc-nightly, cancel-in-progress: false}
     permissions: {contents: write, actions: write, pull-requests: write}
     uses: onewaytek/owt-stack/.github/workflows/promote-rc.yml@PIN # vX.Y.Z
     with:
