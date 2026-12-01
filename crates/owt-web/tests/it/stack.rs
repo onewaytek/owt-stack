@@ -349,11 +349,25 @@ async fn the_session_layer_sits_outside_the_limits() {
 #[tokio::test]
 async fn a_panic_is_a_drawn_500_with_the_headers_and_the_session_kept() {
     let app = stack().apply(routes());
-    let got = send(&app, "GET", "/panic", &[]).await;
+    let home = send(&app, "GET", "/", &[]).await;
+    let cookie = home
+        .header("set-cookie")
+        .and_then(|c| c.split(';').next())
+        .expect("the visit seals a session")
+        .to_owned();
+    let got = send(&app, "GET", "/panic", &[("cookie", &cookie)]).await;
     assert_eq!(got.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(got.body, "<h1>500</h1>");
     assert!(got.header("content-security-policy").is_some());
     assert!(got.header("x-content-type-options").is_some());
+    // The session layer sits outside the catcher and sees the drawn 500, a server
+    // error: the visit counted before the panic is dropped and the cookie the request
+    // came with stands, neither resealed nor cleared.
+    assert_eq!(
+        got.header("set-cookie"),
+        None,
+        "the session is kept as it came"
+    );
     // The app still answers after the panic.
     assert_eq!(send(&app, "GET", "/", &[]).await.status, StatusCode::OK);
 }

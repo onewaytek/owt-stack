@@ -19,6 +19,7 @@
 //! | [`trace`] | an INFO span per request: method, matched route template, request id |
 //! | [`readyz`] | a readiness route that asks the database, beside the static [`healthz`] |
 //! | [`limits`] | a response deadline and a request body cap |
+//! | [`nul`] | a 400 for a NUL character in the path, query, form, JSON or multipart text |
 //! | [`htmx`] | `axum-htmx`'s extractors and responders, re-exported |
 //! | [`fragment`] | htmx fragments at their own URLs: `HX-Push-Url` or `HX-Replace-Url`, `HX-Reselect`, no `Vary` |
 //! | [`sse`] | event framing and the stream response |
@@ -35,6 +36,7 @@ pub mod flash;
 pub mod fragment;
 pub mod headers;
 pub mod limits;
+pub mod nul;
 pub mod pager;
 pub mod preference;
 mod ready;

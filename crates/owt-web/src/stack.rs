@@ -197,6 +197,11 @@ impl<T: SessionData> Stack<T> {
         if let Some(wrap) = self.accounts {
             pages = wrap(pages);
         }
+        // Inside `Limits`, whose body cap it reads up to.
+        pages = pages.layer(from_fn_with_state(
+            self.limits.body_bytes,
+            crate::nul::refuse,
+        ));
         pages = self.limits.apply(pages);
         pages = pages.layer(CatchPanicLayer::custom(panicked));
         if let Some(wrap) = self.timer {
