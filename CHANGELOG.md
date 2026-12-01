@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.16.0](https://github.com/onewaytek/owt-stack/compare/v0.15.2...v0.16.0) (2026-12-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* Sessions::without_idle_timeout() is removed and idle() returns a Duration; SESSION_IDLE_TIMEOUT=off or over 7d and SESSION_ABSOLUTE_LIFETIME over 30d fail at startup. See the README's "Upgrading from 0.15".
+* rust-ci.yml's `template-drift` step is on by default. An app adopting this release vendors owt.just, .githooks/pre-push, rust-toolchain.toml, .cargo/owt-audit.toml and the workflow callers from templates/, carries templates/lints.toml's lines in Cargo.toml, and names shared dependencies at owt-stack's majors (README "Upgrading from 0.15"), or passes `template-drift: false`.
+
+### Features
+
+* pre-push hook, `just dev-db`, and a migrate lock timeout that spares sqlx's lock ([#395](https://github.com/onewaytek/owt-stack/issues/395)) ([dadb6a8](https://github.com/onewaytek/owt-stack/commit/dadb6a8cb8288f66db51bfecd5753566a98e2f27))
+* vendored app scaffolding with a drift check, nightly rc, a toolchain pin and panic layer ([#399](https://github.com/onewaytek/owt-stack/issues/399)) ([05283b1](https://github.com/onewaytek/owt-stack/commit/05283b13df16eef4edb1f93e59ffd587e22f81df))
+* **web:** name secure session cookies __Host- and move bare-named sessions ([#392](https://github.com/onewaytek/owt-stack/issues/392)) ([1b79626](https://github.com/onewaytek/owt-stack/commit/1b79626855677611952ccbd9cbd3cd3e8612fd1b))
+* **web:** scrub database errors in logs, a request span, and a readiness route ([#397](https://github.com/onewaytek/owt-stack/issues/397)) ([4ce3ede](https://github.com/onewaytek/owt-stack/commit/4ce3ede67d70d458c8cddd7826b2eb1f7793a20e))
+
+
+### Bug Fixes
+
+* name dev-db after the repository and path, and build its fallback apart ([#396](https://github.com/onewaytek/owt-stack/issues/396)) ([d63f7ee](https://github.com/onewaytek/owt-stack/commit/d63f7ee1137cb872b180bdac69ce62ea939a2356))
+* pre-v0.16 batch: rc release gate, drift checks, NUL 400, bounded sessions, owner test schemas ([#406](https://github.com/onewaytek/owt-stack/issues/406)) ([df1e5dc](https://github.com/onewaytek/owt-stack/commit/df1e5dcccbaa0421f88b4bdc426aedc7cdd23fa2))
+* **runtime:** bound migrations' table-lock wait and retry on timeout ([#394](https://github.com/onewaytek/owt-stack/issues/394)) ([4ba948b](https://github.com/onewaytek/owt-stack/commit/4ba948b19233fceb881f25b7fd12b8c91312f5d9))
+* **web:** readiness tells a busy pool from a dead database, and requests log a completion event ([#398](https://github.com/onewaytek/owt-stack/issues/398)) ([9279e3a](https://github.com/onewaytek/owt-stack/commit/9279e3a243f733465221aef7dca610483a6ba476))
+
 ## [0.15.2](https://github.com/onewaytek/owt-stack/compare/v0.15.1...v0.15.2) (2026-11-24)
 
 
