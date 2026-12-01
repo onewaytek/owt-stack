@@ -10,7 +10,17 @@ name: Promote to rc
 #     uses: onewaytek/owt-stack/.github/workflows/promote-rc.yml@<commit>  # vX.Y.Z, the release the app uses
 #     with: {source: "${{ github.event.pull_request.head.ref }}", pr: "${{ github.event.pull_request.number }}"}
 #
-#   # release.yml, after a stable release on main:
+#   # rc-nightly.yml, once a night and on a dispatch (templates/workflows/): main into
+#   # rc, and rc released when its code moved since its newest rc tag. PR promotions
+#   # and the candidate flow then pass `dispatch-release: false`, so rc is released
+#   # (and its image built) at most nightly, or when the coordinator dispatches it.
+#   nightly:
+#     concurrency: {group: promote-rc, cancel-in-progress: false}
+#     permissions: {contents: write, actions: write, pull-requests: write}
+#     uses: onewaytek/owt-stack/.github/workflows/promote-rc.yml@<commit>  # vX.Y.Z
+#     with: {source: main, force-release: "${{ inputs.force || false }}"}
+#
+#   # release.yml, after a stable release on main (without rc-nightly.yml):
 #   sync-rc:
 #     needs: release
 #     if: github.ref_name == 'main'
@@ -51,8 +61,11 @@ name: Promote to rc
 # when it ran (semantic-release refuses to release from a commit behind its branch;
 # release.yml then dispatches a fresh run, but a run that failed outright does not).
 # The test runs on every sync, even one that finds rc already containing main, so
-# each stable release also settles rc. With no rc tag at all it dispatches nothing
-# beyond the tree rule above.
+# each stable release also settles rc. An rc that has no rc tag yet (a channel just
+# started, whose promotions release nothing themselves under the nightly flow) is
+# compared with the newest stable tag it contains instead, so its first prerelease
+# is cut too. With no release tag at all it dispatches nothing beyond the tree rule
+# above.
 #
 # A branch's own checks don't check rc: two branches built beside each other can each
 # pass and still break rc together (two migrations taking one number merge without a
@@ -130,6 +143,14 @@ on:
           publish-rc.yml's input of the name, which dispatches whenever it runs.
         type: boolean
         default: true
+      force-release:
+        description: >-
+          With dispatch-release, start the app's release workflow on rc even when
+          neither rule above holds: a manual rc cut (templates/workflows/rc-nightly.yml's
+          dispatch with `force`). semantic-release still releases only commits it finds
+          releasable since rc's last tag.
+        type: boolean
+        default: false
       release-workflow:
         description: The app's release workflow file, dispatched on rc.
         type: string
@@ -217,11 +238,15 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           # On a sync: whether HEAD carries code no rc release has (see the header),
-          # read by "Release rc". The newest rc tag by version that HEAD contains.
+          # read by "Release rc". The newest rc tag by version that HEAD contains, or,
+          # with no rc tag, the newest stable one.
           unreleased() {
             git fetch -q --no-tags origin '+refs/tags/v*:refs/tags/v*'
             local tag
             tag=$(git tag --merged HEAD --list 'v*-rc.*' --sort=-v:refname | sed -n 1p)
+            if [ -z "$tag" ]; then
+              tag=$(git tag --merged HEAD --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed -n 1p || true)
+            fi
             if [ -n "$tag" ] && [ "$(git rev-parse 'HEAD^{tree}')" != "$(git rev-parse "${tag}^{tree}")" ]; then
               echo "rc's tree differs from ${tag}'s: releasing rc"
               echo "unreleased=true" >> "$GITHUB_OUTPUT"
@@ -272,9 +297,9 @@ jobs:
           exit 1
       - name: Release rc
         if: >-
-          ${{ inputs.dispatch-release && !inputs.candidate
+          ${{ inputs.dispatch-release && !inputs.candidate && steps.merge.outcome == 'success'
           && ((steps.merge.outputs.changed == 'true' && steps.merge.outputs.content == 'true')
-          || steps.merge.outputs.unreleased == 'true') }}
+          || steps.merge.outputs.unreleased == 'true' || inputs.force-release) }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           WORKFLOW: ${{ inputs.release-workflow }}

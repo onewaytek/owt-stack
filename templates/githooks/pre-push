@@ -2,7 +2,10 @@
 # Before a push: `cargo fmt --check`, and the commit messages linted by the rules CI's
 # commitlint applies (commitlint.config.mjs; conventional-commits.yml writes the same
 # rules for a repository without a configuration of its own), so a push that CI would
-# refuse for either never leaves the machine. `just hooks` installs it
+# refuse for either never leaves the machine. Then every executable file in
+# .githooks/pre-push.d/, in name order, with the hook's arguments and the same ref
+# lines on stdin: an app's own checks (`just doc`, a migration test) go there, so this
+# file stays owt-stack's verbatim. `just hooks` installs it
 # (`git config core.hooksPath .githooks`); `git push --no-verify` skips it.
 #
 # The commits checked are those of each pushed ref that origin/main does not have.
@@ -105,32 +108,43 @@ else
     echo "pre-push: no cargo here; formatting not checked" >&2
 fi
 
-if ! git rev-parse -q --verify origin/main >/dev/null; then
-    echo "pre-push: no origin/main; commit messages not checked" >&2
-    exit "$status"
-fi
-
 # git writes one line per pushed ref: a deletion's local object is all zeros. Run by
-# hand (nothing on stdin), the current branch.
-pushed=()
+# hand (nothing on stdin), the current branch. The lines are kept for pre-push.d/.
+refs=
 if ! [ -t 0 ]; then
-    while read -r _ local_sha _ _; do
-        if [ -n "${local_sha:-}" ] && [ -n "${local_sha//0/}" ]; then
-            pushed+=("$local_sha")
-        fi
-    done
+    refs=$(cat)
 fi
+pushed=()
+while read -r _ local_sha _ _; do
+    if [ -n "${local_sha:-}" ] && [ -n "${local_sha//0/}" ]; then
+        pushed+=("$local_sha")
+    fi
+done <<<"$refs"
 [ "${#pushed[@]}" -gt 0 ] || pushed=(HEAD)
 
-for tip in "${pushed[@]}"; do
-    for commit in $(git rev-list "origin/main..$tip"); do
-        problems=$(git log -1 --format=%B "$commit" | lint)
-        if [ -n "$problems" ]; then
-            echo "pre-push: commit $(git log -1 --format='%h %s' "$commit"):" >&2
-            printf '  %s\n' "$problems" >&2
-            status=1
-        fi
+if git rev-parse -q --verify origin/main >/dev/null; then
+    for tip in "${pushed[@]}"; do
+        for commit in $(git rev-list "origin/main..$tip"); do
+            problems=$(git log -1 --format=%B "$commit" | lint)
+            if [ -n "$problems" ]; then
+                echo "pre-push: commit $(git log -1 --format='%h %s' "$commit"):" >&2
+                printf '  %s\n' "$problems" >&2
+                status=1
+            fi
+        done
     done
+else
+    echo "pre-push: no origin/main; commit messages not checked" >&2
+fi
+
+# The app's own checks: each executable in pre-push.d/ beside this file, in the
+# shell's (name) order; one that fails refuses the push, and the rest still run.
+for ext in "$(dirname "$0")"/pre-push.d/*; do
+    [ -f "$ext" ] && [ -x "$ext" ] || continue
+    if ! { [ -z "$refs" ] || printf '%s\n' "$refs"; } | "$ext" "$@"; then
+        echo "pre-push: $(basename "$ext") failed" >&2
+        status=1
+    fi
 done
 
 if [ "$status" -ne 0 ]; then

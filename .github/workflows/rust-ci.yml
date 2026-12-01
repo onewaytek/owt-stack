@@ -142,6 +142,17 @@ on:
           decides those.
         type: string
         default: ""
+      template-drift:
+        description: >-
+          Refuse scaffolding that drifted from the owt-stack commit the app's Cargo.lock
+          pins: owt.just, .githooks/pre-push, rust-toolchain.toml and
+          .cargo/owt-audit.toml byte for byte, the workflow callers but for their
+          `# owt:app` lines and pins, the lint table, and the majors of shared
+          dependencies (scripts/template-drift.sh at that commit; the README's
+          "Scaffolding"). A repository whose Cargo.lock pins no owt-stack commit (owt-stack
+          itself) skips it.
+        type: boolean
+        default: true
       migrate-command:
         description: >-
           How the database is migrated before the checks, instead of `sqlx migrate
@@ -575,6 +586,32 @@ jobs:
           done
           echo "Renumber the later one after the highest version on the branch it merges into." >&2
           exit 1
+      # Fetched from owt-stack at the pinned commit, public and unauthenticated, so the
+      # rules are that release's; nothing of the app's runs.
+      - name: Template drift
+        if: ${{ inputs.template-drift }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ -f Cargo.lock ] || { echo "no Cargo.lock: no owt-stack pin to check against"; exit 0; }
+          sha=$(sed -n 's|^source = "git+https://github.com/onewaytek/owt-stack[^#]*#\([0-9a-f]\{40\}\)"$|\1|p' Cargo.lock | sort -u)
+          if [ -z "$sha" ]; then
+            echo "Cargo.lock pins no owt-stack commit: nothing to check against"
+            exit 0
+          fi
+          if [ "$(printf '%s\n' "$sha" | wc -l)" -ne 1 ]; then
+            echo "::error::Cargo.lock pins more than one owt-stack commit: $(echo $sha)"
+            exit 1
+          fi
+          stack="$RUNNER_TEMP/owt-stack-templates"
+          rm -rf "$stack" && git init -q "$stack"
+          git -C "$stack" fetch -q --depth 1 https://github.com/onewaytek/owt-stack "$sha"
+          git -C "$stack" checkout -q FETCH_HEAD
+          if [ ! -f "$stack/scripts/template-drift.sh" ]; then
+            echo "::warning::owt-stack at $sha has no template drift check (older than the scaffolding)"
+            exit 0
+          fi
+          bash "$stack/scripts/template-drift.sh" "$stack" "$PWD" "$sha"
       - name: Extra environment
         if: ${{ inputs.extra-env != '' }}
         env:
@@ -600,9 +637,21 @@ jobs:
           done
           echo "services ${addrs[*]} did not accept connections within 60s" >&2
           exit 1
+      # The checkout's rust-toolchain.toml channel when it has one (rustup would switch
+      # to it at the first cargo anyway), so the gate's clippy is the developer's; stable
+      # for a checkout without the file.
+      - name: Toolchain
+        id: toolchain
+        shell: bash
+        run: |
+          channel=
+          if [ -f rust-toolchain.toml ]; then
+            channel=$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust-toolchain.toml | head -1)
+          fi
+          echo "channel=${channel:-stable}" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
         with:
-          toolchain: stable
+          toolchain: ${{ steps.toolchain.outputs.channel }}
           components: rustfmt, clippy
       # The cargo registry and git checkouts come from GitHub's cache, keyed by the
       # lockfile and the toolchain. Nothing of target/ is cached that way: compiled

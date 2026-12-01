@@ -1,0 +1,44 @@
+# A PR's head merged onto rc as a candidate, checked, and moved to rc; no release
+# (rc-nightly.yml cuts those). Vendored from owt-stack's templates/workflows/rc.yml
+# (see ci.yml's header for the drift rules).
+name: Promote to rc
+
+on:
+  workflow_call:
+    inputs:
+      source:
+        description: The PR's head branch.
+        type: string
+        required: true
+      pr:
+        description: The PR's number.
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    permissions: {contents: write, actions: write, pull-requests: write}
+    uses: onewaytek/owt-stack/.github/workflows/promote-rc.yml@PIN # vX.Y.Z
+    with: {source: "${{ inputs.source }}", pr: "${{ inputs.pr }}", candidate: true}
+
+  check-rc:
+    needs: candidate
+    if: needs.candidate.outputs.changed == 'true'
+    uses: ./.github/workflows/ci.yml
+    secrets: inherit
+    with:
+      ref: "${{ needs.candidate.outputs.sha }}"
+      diff-base: "${{ needs.candidate.outputs.base }}"
+
+  promote:
+    needs: [candidate, check-rc]
+    permissions: {contents: write, actions: write, id-token: write}
+    uses: onewaytek/owt-stack/.github/workflows/publish-rc.yml@PIN # vX.Y.Z
+    with:
+      sha: "${{ needs.candidate.outputs.sha }}"
+      base: "${{ needs.candidate.outputs.base }}"
+      gate: "${{ needs.check-rc.outputs.gate }}"
+      dispatch-release: false

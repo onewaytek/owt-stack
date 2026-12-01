@@ -1,0 +1,12 @@
+# The lint table every onewaytek crate builds with. An app's Cargo.toml carries each
+# line below under `[workspace.lints.rust]` / `[workspace.lints.clippy]` (or
+# `[lints.rust]` / `[lints.clippy]` in a single-crate app), with the same value;
+# rust-ci.yml's template drift check refuses a missing or changed line. An app may
+# add lines of its own (more pedantic allows), each with why.
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"

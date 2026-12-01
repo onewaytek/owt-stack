@@ -1,0 +1,26 @@
+# An image of a released version, by hand (a rebuild, or a test tag). Vendored from
+# owt-stack's templates/workflows/image.yml (see ci.yml's header for the drift rules);
+# its app lines match release.yml's image job.
+name: Image
+
+on:
+  workflow_dispatch:
+    inputs:
+      version: {description: "The released version (1.2.0, v0.5.0-rc.1)", required: true}
+      floating-tags: {description: "Also move the channel's floating tags", type: boolean, default: false}
+      tag: {description: "Push only this test tag (never latest, rc or a version); floating tags are then ignored", default: ""}
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    permissions: {contents: read, packages: write, id-token: write}
+    uses: onewaytek/owt-stack/.github/workflows/image.yml@PIN # vX.Y.Z
+    secrets:
+      SCCACHE_REDIS_PASSWORD: ${{ secrets.SCCACHE_REDIS_PASSWORD }}
+    with:
+      version: ${{ inputs.version }}
+      floating-tags: ${{ inputs.floating-tags }}
+      tag: ${{ inputs.tag }}
+      bin: myapp # owt:app

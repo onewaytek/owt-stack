@@ -1,0 +1,62 @@
+# Stable releases from main (nightly when main moved since its last release, or on a
+# dispatch), and rc prereleases when rc-nightly.yml (or `gh workflow run release.yml
+# --ref rc`) dispatches this workflow on rc; each release builds its image. Nothing
+# releases on a push. Vendored from owt-stack's templates/workflows/release.yml (see
+# ci.yml's header for the drift rules); give the cron a minute of the app's own.
+name: Release
+
+on:
+  schedule:
+    - cron: "30 0 * * *" # owt:app
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: {group: "release-${{ github.ref_name }}", cancel-in-progress: false}
+
+jobs:
+  due:
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '"arc-openshift-k8s"') }}
+    permissions: {contents: read, actions: read}
+    outputs: {due: "${{ steps.due.outputs.due }}"}
+    steps:
+      - id: due
+        env: {TOKEN: "${{ github.token }}", EVENT: "${{ github.event_name }}"}
+        run: |
+          set -uo pipefail
+          due() { echo "due=$1" >> "$GITHUB_OUTPUT"; echo "$2"; exit 0; }
+          [ "$EVENT" = schedule ] || due true "a ${EVENT}: the release runs"
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          tags=$(git -c "http.extraHeader=Authorization: basic ${auth}" ls-remote --tags \
+            "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" 'v*') || due true "tags unread: the release runs"
+          grep -qE "^${GITHUB_SHA}[[:space:]]+refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(\^\{\})?$" <<<"$tags" &&
+            due false "main is at a stable release (${GITHUB_SHA}): nothing to release"
+          file=${GITHUB_WORKFLOW_REF%@*}; file=${file##*/}
+          last=$(curl -fsS -H "Authorization: Bearer ${TOKEN}" \
+            "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/workflows/${file}/runs?branch=main&status=success&per_page=1" |
+            jq -r '.workflow_runs[0].head_sha // ""') || due true "runs unread: the release runs"
+          [ "$last" != "$GITHUB_SHA" ] || due false "the last successful run was at ${GITHUB_SHA}: nothing new"
+          due true "main moved since its last stable release run: the release runs"
+
+  ci:
+    needs: due
+    if: needs.due.outputs.due == 'true'
+    uses: ./.github/workflows/ci.yml
+    secrets: inherit
+
+  release:
+    needs: ci
+    permissions: {contents: write, issues: write, pull-requests: write, actions: write}
+    uses: onewaytek/owt-stack/.github/workflows/release.yml@PIN # vX.Y.Z
+
+  image:
+    needs: release
+    if: needs.release.outputs.version != '' && vars.IMAGE_BUILDS != 'off'
+    permissions: {contents: read, packages: write, id-token: write}
+    uses: onewaytek/owt-stack/.github/workflows/image.yml@PIN # vX.Y.Z
+    secrets:
+      SCCACHE_REDIS_PASSWORD: ${{ secrets.SCCACHE_REDIS_PASSWORD }}
+    with:
+      version: ${{ needs.release.outputs.version }}
+      bin: myapp # owt:app

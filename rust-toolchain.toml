@@ -1,0 +1,9 @@
+# The Rust toolchain every onewaytek repository builds with: owt-stack's, copied
+# verbatim into each app (templates/rust-toolchain.toml), where rust-ci.yml's template
+# drift check holds the app to the channel of the owt-stack release it pins. Local
+# builds, CI and the image build then run one rustc and one clippy, so a lint a newer
+# toolchain adds arrives everywhere in the same owt-stack release.
+[toolchain]
+channel = "1.100.0"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

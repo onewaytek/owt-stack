@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # .githooks/pre-push's commit-message lint against messages commitlint passes and
-# refuses under commitlint.config.mjs. Bash only.
+# refuses under commitlint.config.mjs, and its pre-push.d/ extensions: each executable
+# runs with the hook's arguments and ref lines, and one that fails refuses the push.
+# Bash and git only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 hook=.githooks/pre-push
@@ -34,4 +36,26 @@ check refuse "fix(Web): drop it"
 check refuse "drop the stale header"
 check refuse "Merge pull request #1 from o/x"
 check refuse "Merge branch 'main' and more"
+
+# pre-push.d/ in a repository of its own (no Cargo.toml, no origin/main).
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+git init -q "$work/repo"
+mkdir -p "$work/repo/.githooks/pre-push.d"
+cp "$hook" "$work/repo/.githooks/pre-push"
+cat >"$work/repo/.githooks/pre-push.d/10-record" <<'SH'
+#!/usr/bin/env bash
+{ echo "args: $*"; cat; } >"$(dirname "$0")/../../record"
+SH
+chmod +x "$work/repo/.githooks/pre-push.d/10-record"
+printf '#!/bin/sh\nexit 1\n' >"$work/repo/.githooks/pre-push.d/20-off"
+line="refs/heads/x $(printf '1%.0s' $(seq 40)) refs/heads/x $(printf '0%.0s' $(seq 40))"
+run() { (cd "$work/repo" && printf '%s\n' "$line" | .githooks/pre-push origin url >/dev/null 2>&1); }
+if ! run; then echo "pre-push-test: refused with a passing extension and a non-executable one" >&2; fail=1; fi
+if [ "$(cat "$work/repo/record" 2>/dev/null)" != "args: origin url"$'\n'"$line" ]; then
+    echo "pre-push-test: the extension did not get the arguments and the ref lines" >&2
+    fail=1
+fi
+chmod +x "$work/repo/.githooks/pre-push.d/20-off"
+if run; then echo "pre-push-test: a failing extension did not refuse the push" >&2; fail=1; fi
 exit "$fail"

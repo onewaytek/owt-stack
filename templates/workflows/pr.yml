@@ -1,0 +1,43 @@
+# A pull request's checks, commit lint and rc candidate. Vendored from owt-stack's
+# templates/workflows/pr.yml (see ci.yml's header for the drift rules).
+name: PR
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    if: ${{ !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:run') }}
+    concurrency: {group: "pr-ci-${{ github.event.pull_request.number }}", cancel-in-progress: true}
+    uses: ./.github/workflows/ci.yml
+    secrets: inherit
+
+  commits:
+    permissions: {contents: read, pull-requests: read}
+    concurrency: {group: "pr-commits-${{ github.event.pull_request.number }}", cancel-in-progress: true}
+    uses: onewaytek/owt-stack/.github/workflows/conventional-commits.yml@PIN # vX.Y.Z
+
+  # The PR's head joins rc (checked as a candidate first); nothing is released here:
+  # rc-nightly.yml releases rc once a night when it moved, or on a dispatch.
+  rc:
+    needs: [ci, commits]
+    if: >-
+      ${{ !cancelled() && needs.ci.result == 'success' && needs.commits.outputs.commits == 'true' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft && needs.ci.outputs.code != 'false' }}
+    concurrency: {group: promote-rc, cancel-in-progress: false}
+    permissions: {contents: write, actions: write, pull-requests: write, id-token: write}
+    uses: ./.github/workflows/rc.yml
+    with: {source: "${{ github.event.pull_request.head.ref }}", pr: "${{ github.event.pull_request.number }}"}
+    secrets: inherit
+
+  requeue:
+    needs: rc
+    if: always() && github.event.pull_request.head.repo.full_name == github.repository
+    permissions: {actions: write, contents: read, pull-requests: read}
+    uses: onewaytek/owt-stack/.github/workflows/requeue-rc.yml@PIN # vX.Y.Z
+    with: {workflow: pr.yml, job: rc}
