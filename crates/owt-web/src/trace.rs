@@ -12,6 +12,12 @@
 //! extensions as [`RequestId`], so an error page can show it to quote. A client's own
 //! `x-request-id` is not trusted and is replaced.
 //!
+//! `request done` is DEBUG instead for a quiet response that succeeded (status below
+//! 400): the probes (routes `/healthz` and `/readyz`), [`Assets`](crate::assets::Assets)'
+//! static files, and any response an app marks with [`Quiet`] (the middleware
+//! [`quiet`]), so the INFO log is not one line per probe and stylesheet. A quiet
+//! route that fails (a 404 for a file, a 503 from `/readyz`) stays INFO.
+//!
 //! Mount it with `Router::layer`, which runs it after routing, where [`MatchedPath`]
 //! is known; a layer wrapped around the router from outside sees no route.
 //!
@@ -38,6 +44,30 @@ use tracing::Instrument as _;
 
 /// The response header carrying the request id.
 pub const REQUEST_ID_HEADER: &str = "x-request-id";
+
+/// Routes whose successful `request done` line is DEBUG: the probes.
+pub const QUIET_ROUTES: [&str; 2] = ["/healthz", "/readyz"];
+
+/// In a response's extensions: [`request_span`] logs its `request done` at DEBUG when
+/// the status is below 400. [`quiet`] inserts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Quiet;
+
+/// Middleware body (`axum::middleware::map_response(owt_web::trace::quiet)`): marks
+/// each response of the routes it wraps [`Quiet`].
+///
+/// ```no_run
+/// use axum::{Router, middleware::map_response, routing::get};
+///
+/// let app: Router = Router::new()
+///     .route("/metrics", get(|| async { "" }).layer(map_response(owt_web::trace::quiet)))
+///     .layer(axum::middleware::from_fn(owt_web::trace::request_span));
+/// ```
+#[expect(clippy::unused_async, reason = "map_response takes an async fn")]
+pub async fn quiet(mut res: Response) -> Response {
+    res.extensions_mut().insert(Quiet);
+    res
+}
 
 /// The id [`request_span`] gave this request, in the request's extensions.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,7 +104,15 @@ pub async fn request_span(mut req: Request, next: Next) -> Response {
     // An event, not span fields: nothing prints a span's fields when it closes, and with
     // OTLP the event travels as an event of the span, so the pair is exported once.
     // Inside the span, the formatter prints method, route and request id with it.
-    span.in_scope(|| tracing::info!(status, latency_ms, "request done"));
+    let quiet = status < 400
+        && (QUIET_ROUTES.contains(&route.as_str()) || resp.extensions().get::<Quiet>().is_some());
+    span.in_scope(|| {
+        if quiet {
+            tracing::debug!(status, latency_ms, "request done");
+        } else {
+            tracing::info!(status, latency_ms, "request done");
+        }
+    });
     if let Ok(v) = HeaderValue::from_str(&id.0) {
         resp.headers_mut().insert(REQUEST_ID_HEADER, v);
     }
