@@ -50,7 +50,8 @@ pub enum Error {
     #[error("{0}")]
     Unavailable(Cow<'static, str>),
     /// A database error; `RowNotFound` maps to 404, Postgres refusing a NUL character
-    /// (SQLSTATE `22021`, `22P05`) to 400 (see [`crate::nul`]), anything else to 500.
+    /// (SQLSTATE `22021` for the byte `0x00`, `22P05` for `\u0000`) to 400 (see
+    /// [`crate::nul`]), anything else to 500.
     #[error(transparent)]
     Db(#[from] sqlx::Error),
     /// 500.
@@ -108,13 +109,22 @@ impl Error {
     }
 }
 
-/// Whether Postgres refused text for a NUL character: `22021` (invalid byte sequence
-/// for UTF8: 0x00, a `text` value) or `22P05` (`\u0000` in `jsonb`). Strings from Rust
-/// are valid UTF-8, so a NUL is the one byte `22021` can mean for them.
+/// Whether Postgres refused text for a NUL character: `22021` naming the byte `0x00`
+/// (a `text` value) or `22P05` whose detail names `\u0000` (`jsonb`). Either code
+/// with another cause (bytes that are not UTF-8 in a conversion the app's SQL makes, a
+/// character the server's encoding lacks) is the app's fault and stays a 500.
 fn refused_nul(e: &sqlx::Error) -> bool {
-    e.as_database_error()
-        .and_then(sqlx::error::DatabaseError::code)
-        .is_some_and(|c| c == "22021" || c == "22P05")
+    let Some(db) = e.as_database_error() else {
+        return false;
+    };
+    match db.code().as_deref() {
+        Some("22021") => db.message().contains("0x00"),
+        Some("22P05") => db
+            .try_downcast_ref::<sqlx::postgres::PgDatabaseError>()
+            .and_then(sqlx::postgres::PgDatabaseError::detail)
+            .is_some_and(|d| d.contains("\\u0000")),
+        _ => false,
+    }
 }
 
 /// Marker on a response whose body the app's error page should replace.

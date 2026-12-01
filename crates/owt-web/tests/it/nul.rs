@@ -118,4 +118,18 @@ async fn postgres_refusing_a_nul_is_a_400() {
         let resp = owt_web::Error::Db(err).into_response();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{sql}");
     }
+    // The same SQLSTATE for bytes that are not a NUL is not the client's NUL: a 500.
+    let err = sqlx::query("SELECT convert_from($1::bytea, 'UTF8')")
+        .bind(&[0xff_u8][..])
+        .execute(&mut conn)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.as_database_error()
+            .and_then(sqlx::error::DatabaseError::code)
+            .as_deref(),
+        Some("22021")
+    );
+    let resp = owt_web::Error::Db(err).into_response();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }

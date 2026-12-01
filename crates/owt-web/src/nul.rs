@@ -14,7 +14,8 @@
 //! given (`Stack` passes `Limits::body_bytes`); a larger or unsized body, such as an
 //! upload under a route's raised limit, passes unread. The backstop for that and any
 //! other way in is [`Error::Db`](crate::Error::Db): Postgres' own refusal of a NUL
-//! (SQLSTATE `22021`, or `22P05` for `jsonb`) maps to the same 400.
+//! (SQLSTATE `22021` naming the byte `0x00`, or `22P05` naming `\u0000` for `jsonb`)
+//! maps to the same 400; either code with another cause stays a 500.
 //!
 //! `Stack::apply` mounts it inside `Limits`; an app composing by hand:
 //!
@@ -132,12 +133,21 @@ fn multipart_text_nul(body: &[u8], boundary: &str) -> bool {
         if let Some(split) = find(part, b"\r\n\r\n") {
             let (head, content) = (&part[..split], &part[split + 4..]);
             let head = String::from_utf8_lossy(head).to_ascii_lowercase();
-            if !head.contains("filename") && content.contains(&0) {
+            if !names_file(&head) && content.contains(&0) {
                 return true;
             }
         }
     }
     false
+}
+
+/// Whether a part's lower-cased headers carry a `filename` (or `filename*`) parameter;
+/// a field merely named `filename` is text.
+fn names_file(head: &str) -> bool {
+    head.split(';').any(|p| {
+        let p = p.trim_start();
+        p.starts_with("filename=") || p.starts_with("filename*=")
+    })
 }
 
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
@@ -166,5 +176,13 @@ mod tests {
         assert!(multipart_text_nul(body, "XX"));
         let file = b"--XX\r\nContent-Disposition: form-data; name=\"f\"; filename=\"x.bin\"\r\n\r\n\0\0\r\n--XX\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nhi\r\n--XX--\r\n";
         assert!(!multipart_text_nul(file, "XX"));
+        let named =
+            b"--XX\r\nContent-Disposition: form-data; name=\"filename\"\r\n\r\na\0b\r\n--XX--\r\n";
+        assert!(
+            multipart_text_nul(named, "XX"),
+            "a text field named filename"
+        );
+        let star = b"--XX\r\nContent-Disposition: form-data; name=\"f\"; filename*=UTF-8''x.bin\r\n\r\n\0\r\n--XX--\r\n";
+        assert!(!multipart_text_nul(star, "XX"));
     }
 }
