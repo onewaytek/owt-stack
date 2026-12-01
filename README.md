@@ -5277,7 +5277,9 @@ an app's first weekly pull request shows it). The template ignores one npm packa
 stylesheet's `github:onewaytek/owt-stack#vX.Y.Z`: Dependabot does not order a git
 dependency's tags as versions and proposes moving it to an older tag, so the app moves
 it with `npm install -D` when it adopts a release (**Tailwind:** below).
-Every app then answers to the same commands:
+Every app then answers to the same commands, with `just` 1.58 or newer (`owt.just`
+marks its default recipe with the `[default]` attribute, which older releases fail to
+parse; CI installs a newer one):
 
 ```sh
 just setup        # npm ci, sqlx-cli and cargo-audit at CI's versions
@@ -5703,12 +5705,17 @@ jobs:
   once a night, at a minute of the app's own, `promote-rc.yml` merges `main` into `rc`
   and dispatches the release on `rc` when the merge changed `rc`'s code or `rc`'s
   tree differs from its newest rc tag's (its newest stable tag's, before the first rc
-  tag); otherwise nothing is built. PR promotions
+  tag), and only when a releasable commit (`feat`, `fix`, `perf`, `revert`, any `!` or
+  a `BREAKING CHANGE` footer) is among those since that tag: a night whose only new
+  commits are `chore(release)`, `docs`, `ci` or `test` dispatches nothing and spends no
+  CI minutes; otherwise nothing is built. The nightly job holds a concurrency group of
+  its own (`rc-nightly`), not `promote-rc`, so a PR's promotion can't cancel it while
+  it waits; a candidate it moves `rc` under is refused and requeued. PR promotions
   (`templates/workflows/rc.yml`) pass `dispatch-release: false` to `publish-rc.yml`,
   so a busy day of merges costs one rc image, not one per PR, and `release.yml` no
   longer runs on a push to `rc`. To test on the cluster now, cut one by hand:
   `gh workflow run rc-nightly.yml` (the same rules), `gh workflow run rc-nightly.yml -f
-  force=true` (dispatch even when nothing moved; semantic-release still needs a
+  force=true` (dispatch even when nothing moved or nothing is releasable; semantic-release still needs a
   releasable commit since the last rc tag), or `gh workflow run release.yml --ref rc`.
   The `rc` branch must exist: an app starting the channel creates it from `main`
   (`git push origin origin/main:refs/heads/rc`).
