@@ -153,7 +153,7 @@ static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate::Migrator::DEFAULT;
 async fn main() -> anyhow::Result<()> {
     let _logging = logging::init(&logging::Options {
         service: "myapp",
-        default_filter: "warn,myapp=info,tower_http=info".into(),
+        default_filter: "warn,myapp=info,owt_web=info,owt_runtime=info,owt_accounts=info".into(),
         json: !env::flag("DEBUG", false)?,
         otel_endpoint: env::var("OTEL_EXPORTER_OTLP_ENDPOINT"),
         ..logging::Options::default()
@@ -170,6 +170,13 @@ async fn main() -> anyhow::Result<()> {
 ```
 
 A filter's bare level (`warn` above) is the level for every target it does not name.
+The shared crates are named at `info` because their INFO events are the request
+log: `owt_web`'s `request done` per request (below, "Request context in logs"),
+`owt_runtime`'s startup, migration and job lines, `owt_accounts`' admin and MFA
+actions; under a bare `warn` they all vanish. Set the same filter as the deployment's
+`RUST_LOG` (`params.env`, `rustLog`), whose value replaces `default_filter` rather than
+adding to it. `tower_http` needs no entry: `owt_web::trace` replaces its `TraceLayer`.
+
 `logging::init` puts `warn,` in front of a `default_filter` or `RUST_LOG` that names
 none (`myapp=info` becomes `warn,myapp=info`, `logging::with_default_level`), because a
 filter of targets alone turns off the rest, and with them the warnings and errors the
@@ -177,8 +184,11 @@ shared crates log: owt-web's 500 causes and cross-origin refusals, owt-audit's
 failures, the panic hook's line. A bare level the operator writes is kept, `off`
 included, wherever it stands in the list; spaces around a directive are removed, so
 `myapp=debug, info` means what it says (`EnvFilter` alone reads ` info` as a target). A
-blank `RUST_LOG` falls back to `default_filter`; so does one that does not parse
-(`myapp=inof`), as a whole, and `init` names it and the filter in use on stderr.
+blank `RUST_LOG` falls back to `default_filter`. A directive that does not parse
+(`myapp=inof`) is left out and the rest are kept (`info,myapp=inof` filters by
+`info`), and once the subscriber is up `init` logs a warning naming each one left out
+and the filter in use, in the log's own format (JSON included), as it does a failed
+OTLP exporter.
 
 A credential is read with `env::secret`, which returns a
 `logging::Sensitive<String>` that prints as `[redacted]` (`expose()` reads it), so
@@ -932,7 +942,8 @@ query, so a token or an id in the URL never reaches the log; an unmatched reques
 `route=unmatched`. `request_id` is 16 hex digits generated per request (a client's
 `x-request-id` is replaced, not trusted), answered as the `x-request-id` header and put
 in the request's extensions as `owt_web::trace::RequestId`, so a 500 page can show it to
-quote. When the response is ready it logs one INFO event, `request done`, inside the span
+quote. When the response is ready it logs one INFO event, `request done` (target
+`owt_web::trace`, so the filter keeps `owt_web=info`), inside the span
 with `status` and `latency_ms`, so a plain log shows how each request ended (a 403, a 404
 or a timeout that logs nothing else included) next to its method, route and id. The
 fields are on the event, not the span, so an OTLP export carries them once, as an event
@@ -5305,10 +5316,20 @@ its own (named as the schema; `NOSUPERUSER NOBYPASSRLS`, dropped with it) and ru
 pool as that role, so the migrations and the test meet the policies as a deployment
 does. `OWT_TEST_OWNER=1` in the environment turns every `TestSchema::create` into
 `create_owned`, so a suite switches without a code change (an app's `just test`
-recipe or CI's `extra-env`). It is opt-in: a migration that needs a superuser (an
-untrusted extension, a role, a `public` object) or a test that inspects other
-sessions fails under it, as the migration would in a deployment. `DATABASE_URL`'s role
-needs `CREATEROLE`; the shared test server's superuser has it.
+recipe or CI's `extra-env`). The role holds `CREATE` on the database, as a
+deployment's owner of its database does, so a trusted extension installs (`CREATE
+EXTENSION IF NOT EXISTS pgcrypto SCHEMA public`) and stays installed after the role
+is dropped. It is opt-in: a migration that needs a superuser (an untrusted extension,
+a role, a `public` table) or a test that inspects other sessions fails under it, as the
+migration would in a deployment. `DATABASE_URL`'s role needs `CREATEROLE`; the shared
+test server's superuser has it. A role whose schema was never made is swept with the
+leaked schemas.
+
+`OWT_TEST_OWNER` reaches `TestSchema` only. `#[sqlx::test]` connects as
+`DATABASE_URL`'s role, runs the migrations before the test body, and drops only the
+database it made, so a role made for it would outlive it; owt-test offers no owner
+mode for it. A suite on `#[sqlx::test]` that needs the owner moves those tests to
+`TestSchema::create_owned`.
 
 ```rust,no_run
 use owt_test::schema::TestSchema;
@@ -5400,9 +5421,19 @@ css_watch := "npm run css:watch"  # `just dev`'s stylesheet watcher: Tailwind's 
 
 A workflow caller's app-specific values (the database, the binary, a cron minute of the
 app's own) sit on lines ending in `# owt:app`, and an input of the app's own is added
-the same way; everything else, comments included, is the template's. `just audit`
-passes each id in `.cargo/owt-audit.toml` to cargo-audit beside the app's own
-`.cargo/audit.toml`, which keeps only the advisories of the app's own dependencies.
+the same way; everything else, comments included, is the template's.
+
+**Cron slots:** the templates' schedules (`release.yml` `30 0`, `rc-nightly.yml`
+`45 1`, `requeue-rc.yml` `23 7,19`, `housekeeping.yml` `41 */6` and `17 5 * * 1`) are
+one app's slot, not a default to keep: every app that keeps them starts its jobs in the
+same minute and queues behind the others on the shared runners. Give each app a row of
+its own in an allocation the organization keeps (one table, every app's minutes for
+every caller), with a few minutes between apps and rc-nightly after the app's
+`release.yml`; keep each cron's hour and day fields (`*/6`, `7,19`, the weekly one's
+`* * 1`), so only the minute, and rc-nightly's and the weekly job's hour, move.
+
+`just audit` passes each id in `.cargo/owt-audit.toml` to cargo-audit beside the
+app's own `.cargo/audit.toml`, which keeps only the advisories of the app's own dependencies.
 An app's extra pre-push checks are executables in `.githooks/pre-push.d/` (below), not
 edits to the hook.
 
@@ -5769,11 +5800,11 @@ jobs:
 - **rc releases nightly, or when dispatched** (`templates/workflows/rc-nightly.yml`):
   once a night, at a minute of the app's own, `promote-rc.yml` merges `main` into `rc`
   and dispatches the release on `rc` when the merge changed `rc`'s code or `rc`'s
-  tree differs from its newest rc tag's (its newest stable tag's, before the first rc
-  tag), and only when a releasable commit (`feat`, `fix`, `perf`, `revert`, any `!` or
-  a `BREAKING CHANGE` footer) is among those since that tag: a night whose only new
-  commits are `chore(release)`, `docs`, `ci` or `test` dispatches nothing and spends no
-  CI minutes; otherwise nothing is built. The nightly job holds a concurrency group of
+  tree differs from that of the highest release tag it contains (rc or stable, as
+  semantic-release measures), and only when a releasable commit (`feat`, `fix`,
+  `perf`, `revert`, any `!` or a `BREAKING CHANGE` footer) is among those since that
+  tag: a night whose only new commits are `chore(release)`, `docs`, `ci` or `test`
+  dispatches nothing and spends no CI minutes; otherwise nothing is built. The nightly job holds a concurrency group of
   its own (`rc-nightly`), not `promote-rc`, so a PR's promotion can't cancel it while
   it waits; a candidate it moves `rc` under is refused and requeued. PR promotions
   (`templates/workflows/rc.yml`) pass `dispatch-release: false` to `publish-rc.yml`,
@@ -7456,6 +7487,21 @@ The router example under "Wiring an app" composes the layers; beyond it:
       .static_policy();
   ```
 
+## Upgrading from 0.16.0
+
+- **Re-vendor** `owt.just` and the workflow callers (`release.yml`, `rc-nightly.yml`,
+  `requeue-rc.yml`, `housekeeping.yml`): the drift check compares them with the
+  release `Cargo.lock` pins.
+- **`just dev`'s watcher is `css_watch`**: an app without Tailwind that replaced the
+  `dev` recipe sets `css_watch` to its own watcher (or `""`) and drops the recipe.
+- **Cron slots**: an app that kept a template's schedule takes a slot of its own
+  ("Cron slots").
+- **Log filter**: name the shared crates
+  (`warn,myapp=info,owt_web=info,owt_runtime=info,owt_accounts=info`) in
+  `default_filter` and the deployment's `RUST_LOG`, so `request done` is logged. A
+  `RUST_LOG` with an invalid directive keeps its valid ones instead of falling back to
+  the default as a whole.
+
 ## Upgrading from 0.15
 
 - **Sessions are bounded** (breaking): every session has an idle timeout of at most 7
@@ -7479,7 +7525,8 @@ The router example under "Wiring an app" composes the layers; beyond it:
   true`. `just` 1.58 or newer is needed for `owt.just`.
 - **Test migrations as the owner:** run the suite once with `OWT_TEST_OWNER=1`
   (`TestSchema::create_owned`) to find migrations that only pass as a superuser
-  (row-level security reads); keep it on once they pass.
+  (row-level security reads); keep it on once they pass. It changes nothing for tests
+  on `#[sqlx::test]`.
 - **rc-nightly** holds its own concurrency group (`rc-nightly`) and dispatches the rc
   release only for a releasable commit: re-vendor `templates/workflows/rc-nightly.yml`.
 
