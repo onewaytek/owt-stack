@@ -15,10 +15,10 @@
 //!   a password change, and compare the two in [`Sessions::validate_with`], which
 //!   the layer asks about every session it opens.
 //! * **Lifetime.** A change re-seals the cookie for another `max_age`, but never past
-//!   [`Sessions::absolute_lifetime`] ([`ABSOLUTE_LIFETIME`], 24 hours, unless set)
-//!   from when the session began (sign-in, or a guest's first id).
+//!   [`Sessions::absolute_lifetime`] ([`ABSOLUTE_LIFETIME`], 24 hours, unless set;
+//!   at most [`MAX_ABSOLUTE_LIFETIME`], 30 days) from when the session began (sign-in, or a guest's first id).
 //! * **Idle timeout.** [`Sessions::idle_timeout`] ([`IDLE_TIMEOUT`], 30 minutes,
-//!   unless set or turned off with [`Sessions::without_idle_timeout`]): the cookie
+//!   unless set; at most [`MAX_IDLE_TIMEOUT`], 7 days, and never off): the cookie
 //!   also carries when its holder was last active, and a session idle longer than the timeout is no
 //!   session (its cookie is removed, and [`Session::idle_expired`] says why).
 //!   Activity reseals that time, at most once per [`Sessions::idle_refresh`], so a
@@ -222,7 +222,7 @@ struct Config {
     max_age: Duration,
     absolute: Duration,
     /// A session idle this long is no session.
-    idle: Option<Duration>,
+    idle: Duration,
     /// The least time between two reseals of the last-active time.
     idle_refresh: Option<Duration>,
     /// What set [`Self::idle`].
@@ -243,7 +243,7 @@ enum Source {
     /// `SESSION_IDLE_TIMEOUT` or `SESSION_ABSOLUTE_LIFETIME`, through
     /// [`Sessions::from_vars`].
     Variable,
-    /// [`Sessions::idle_timeout`], [`Sessions::without_idle_timeout`] or
+    /// [`Sessions::idle_timeout`] or
     /// [`Sessions::absolute_lifetime`], called in code.
     Builder,
 }
@@ -259,10 +259,13 @@ impl Source {
     }
 }
 
-/// `idle` as the startup line writes it: whole seconds, or `off`.
-fn idle_text(idle: Option<Duration>) -> String {
-    idle.map_or_else(|| "off".to_owned(), |d| format!("{}s", d.as_secs()))
-}
+/// The longest absolute lifetime a session may have: 30 days. Configuration above it
+/// fails at startup.
+pub const MAX_ABSOLUTE_LIFETIME: Duration = Duration::from_hours(30 * 24);
+
+/// The longest idle timeout a session may have: 7 days. Every session has one; a
+/// longer one, or `off`, fails at startup.
+pub const MAX_IDLE_TIMEOUT: Duration = Duration::from_hours(7 * 24);
 
 /// A request header that, set to `1`, marks the request as passive: not the person's
 /// activity, so it does not extend an idle timeout (an htmx poll sends it with
@@ -290,8 +293,7 @@ fn oversized(encoded_len: usize) -> bool {
 pub const ABSOLUTE_LIFETIME: Duration = Duration::from_hours(24);
 
 /// How long a session lasts without activity, unless `SESSION_IDLE_TIMEOUT` (read by
-/// [`Sessions::from_env`]), [`Sessions::idle_timeout`] or
-/// [`Sessions::without_idle_timeout`] says otherwise: 30 minutes. That is inside
+/// [`Sessions::from_env`]) or [`Sessions::idle_timeout`] says otherwise: 30 minutes. That is inside
 /// NIST SP 800-63B-4's inactivity bound at AAL2 (1 hour) and OWASP's 15 to 30 minutes
 /// for low-risk applications; at AAL1 NIST requires none. A workforce app handling
 /// health data sets less (15 minutes, AAL3's).
@@ -325,38 +327,48 @@ fn parse_duration(var: &str, value: &str, extra: &str) -> anyhow::Result<Duratio
 }
 
 /// An idle timeout as `SESSION_IDLE_TIMEOUT` writes it: whole seconds, minutes, hours
-/// or days (`90s`, `30m`, `8h`, `14d`), or `off` for none. `None` is `off`.
-fn parse_idle_timeout(value: &str) -> anyhow::Result<Option<Duration>> {
-    if value.trim().eq_ignore_ascii_case("off") {
-        return Ok(None);
-    }
-    let idle = parse_duration(IDLE_TIMEOUT_VAR, value, " or `off`")?;
+/// or days (`90s`, `30m`, `8h`, `7d`), above zero and at most [`MAX_IDLE_TIMEOUT`].
+fn parse_idle_timeout(value: &str) -> anyhow::Result<Duration> {
+    anyhow::ensure!(
+        !value.trim().eq_ignore_ascii_case("off"),
+        "{IDLE_TIMEOUT_VAR} is `off`: every session has an idle timeout, at most 7 days \
+         (`7d`); set one"
+    );
+    let idle = parse_duration(IDLE_TIMEOUT_VAR, value, "")?;
     anyhow::ensure!(
         !idle.is_zero(),
-        "{IDLE_TIMEOUT_VAR} is zero: write `off` for no idle timeout"
+        "{IDLE_TIMEOUT_VAR} is zero: set a duration up to `7d`"
     );
-    Ok(Some(idle))
+    anyhow::ensure!(
+        idle <= MAX_IDLE_TIMEOUT,
+        "{IDLE_TIMEOUT_VAR} is `{}`, longer than the 7 days (`7d`) a session may idle",
+        value.trim()
+    );
+    Ok(idle)
 }
 
 /// An absolute lifetime as `SESSION_ABSOLUTE_LIFETIME` writes it: a duration above
-/// zero (`12h`, `14d`), and at least `idle` when there is an idle timeout, since a
+/// zero (`12h`, `14d`), at most [`MAX_ABSOLUTE_LIFETIME`], and at least `idle`, since a
 /// session cannot idle longer than it lives.
-fn parse_absolute_lifetime(value: &str, idle: Option<Duration>) -> anyhow::Result<Duration> {
+fn parse_absolute_lifetime(value: &str, idle: Duration) -> anyhow::Result<Duration> {
     let lifetime = parse_duration(ABSOLUTE_LIFETIME_VAR, value, "")?;
     anyhow::ensure!(
         !lifetime.is_zero(),
         "{ABSOLUTE_LIFETIME_VAR} is zero: a session would end as it began"
     );
-    if let Some(idle) = idle {
-        anyhow::ensure!(
-            lifetime >= idle,
-            "{ABSOLUTE_LIFETIME_VAR} is `{}`, shorter than the idle timeout ({}s): \
-             the idle timeout could never lapse; lengthen the lifetime or shorten \
-             {IDLE_TIMEOUT_VAR}",
-            value.trim(),
-            idle.as_secs()
-        );
-    }
+    anyhow::ensure!(
+        lifetime <= MAX_ABSOLUTE_LIFETIME,
+        "{ABSOLUTE_LIFETIME_VAR} is `{}`, longer than the 30 days (`30d`) a session may live",
+        value.trim()
+    );
+    anyhow::ensure!(
+        lifetime >= idle,
+        "{ABSOLUTE_LIFETIME_VAR} is `{}`, shorter than the idle timeout ({}s): \
+         the idle timeout could never lapse; lengthen the lifetime or shorten \
+         {IDLE_TIMEOUT_VAR}",
+        value.trim(),
+        idle.as_secs()
+    );
     Ok(lifetime)
 }
 
@@ -404,7 +416,16 @@ impl<T: SessionData> Sessions<T> {
     /// signs no one out; [`without_legacy_cookie`](Self::without_legacy_cookie) stops
     /// reading the bare name. A name that already has a prefix is kept as given, and
     /// is always `Secure`. Without `secure` (plain-HTTP development) the name is kept.
+    ///
+    /// # Panics
+    ///
+    /// When `max_age` is over [`MAX_ABSOLUTE_LIFETIME`], at startup.
     pub fn new(key: Key, cookie: impl Into<String>, max_age: Duration, secure: bool) -> Self {
+        assert!(
+            max_age <= MAX_ABSOLUTE_LIFETIME,
+            "the session max_age is {}s, longer than the 30 days a session may live",
+            max_age.as_secs()
+        );
         let cookie = cookie.into();
         let prefixed = cookie.starts_with("__Host-") || cookie.starts_with("__Secure-");
         let (cookie, legacy) = if secure && !prefixed {
@@ -421,7 +442,7 @@ impl<T: SessionData> Sessions<T> {
                 legacy,
                 max_age,
                 absolute: ABSOLUTE_LIFETIME.max(max_age),
-                idle: Some(IDLE_TIMEOUT),
+                idle: IDLE_TIMEOUT,
                 idle_refresh: None,
                 idle_source: Source::Default,
                 absolute_source: Source::Default,
@@ -438,8 +459,8 @@ impl<T: SessionData> Sessions<T> {
     ///
     /// The idle timeout is [`IDLE_TIMEOUT`], 30 minutes, unless `SESSION_IDLE_TIMEOUT`
     /// is set: a duration (`90s`, `30m`, `8h`, `14d`) for
-    /// [`idle_timeout`](Self::idle_timeout), or `off` for
-    /// [`without_idle_timeout`](Self::without_idle_timeout). A blank value is unset. A
+    /// [`idle_timeout`](Self::idle_timeout), at most `7d`; `off` is refused, as every
+    /// session has an idle timeout. A blank value is unset. A
     /// builder call after `from_env` wins over the variable. The first request through
     /// [`layer`](Self::layer) logs the idle timeout in force and what set it (`default`,
     /// `SESSION_IDLE_TIMEOUT` or `builder`) at `info`, so a manifest's setting that code
@@ -453,8 +474,9 @@ impl<T: SessionData> Sessions<T> {
     ///
     /// # Errors
     ///
-    /// `SESSION_IDLE_TIMEOUT` is set and is neither a duration above zero nor `off`.
-    /// `SESSION_ABSOLUTE_LIFETIME` is set and is not a duration above zero, or is
+    /// `SESSION_IDLE_TIMEOUT` is set and is not a duration above zero and at most 7 days
+    /// (`off` included).
+    /// `SESSION_ABSOLUTE_LIFETIME` is set and is not a duration above zero and at most 30 days, or is
     /// shorter than the idle timeout.
     /// `SESSION_SECRET` is unset or not a secret [`key_for`] takes, the purpose is not
     /// one it takes, or the app runs in a pod (`KUBERNETES_SERVICE_HOST` is set) and
@@ -514,8 +536,7 @@ impl<T: SessionData> Sessions<T> {
             .transpose()?
         {
             None => sessions,
-            Some(Some(timeout)) => sessions.idle_timeout(timeout).idle_from(Source::Variable),
-            Some(None) => sessions.without_idle_timeout().idle_from(Source::Variable),
+            Some(timeout) => sessions.idle_timeout(timeout).idle_from(Source::Variable),
         };
         match set(ABSOLUTE_LIFETIME_VAR) {
             None => Ok(sessions),
@@ -529,8 +550,17 @@ impl<T: SessionData> Sessions<T> {
     }
 
     /// End every session this long after it began, however recently it was re-sealed.
+    ///
+    /// # Panics
+    ///
+    /// When `lifetime` is over [`MAX_ABSOLUTE_LIFETIME`], at startup.
     #[must_use]
     pub fn absolute_lifetime(mut self, lifetime: Duration) -> Self {
+        assert!(
+            lifetime <= MAX_ABSOLUTE_LIFETIME,
+            "the session absolute lifetime is {}s, longer than the 30 days a session may live",
+            lifetime.as_secs()
+        );
         Arc::make_mut(&mut self.inner).absolute = lifetime;
         self.absolute_from(Source::Builder)
     }
@@ -554,18 +584,18 @@ impl<T: SessionData> Sessions<T> {
     /// [`idle_refresh`](Self::idle_refresh) (a tenth of the timeout, at least 15 s, by
     /// default), so a session ends between `timeout` minus that and `timeout` after
     /// the last activity.
+    ///
+    /// # Panics
+    ///
+    /// When `timeout` is over [`MAX_IDLE_TIMEOUT`], at startup.
     #[must_use]
     pub fn idle_timeout(mut self, timeout: Duration) -> Self {
-        Arc::make_mut(&mut self.inner).idle = Some(timeout.max(Duration::from_secs(1)));
-        self.idle_from(Source::Builder)
-    }
-
-    /// Never end a session for inactivity, only at its absolute lifetime: for an app
-    /// whose sessions guard nothing a copied cookie could misuse (a game's guest
-    /// identity, say). A page then gets no [`IDLE_REMAINING_HEADER`].
-    #[must_use]
-    pub fn without_idle_timeout(mut self) -> Self {
-        Arc::make_mut(&mut self.inner).idle = None;
+        assert!(
+            timeout <= MAX_IDLE_TIMEOUT,
+            "the session idle timeout is {}s, longer than the 7 days a session may idle",
+            timeout.as_secs()
+        );
+        Arc::make_mut(&mut self.inner).idle = timeout.max(Duration::from_secs(1));
         self.idle_from(Source::Builder)
     }
 
@@ -581,7 +611,7 @@ impl<T: SessionData> Sessions<T> {
         let config = &self.inner;
         config.idle_logged.call_once(|| {
             tracing::info!(
-                idle_timeout = %idle_text(config.idle),
+                idle_timeout = %format!("{}s", config.idle.as_secs()),
                 source = config.idle_source.name(IDLE_TIMEOUT_VAR),
                 "session idle timeout"
             );
@@ -601,10 +631,9 @@ impl<T: SessionData> Sessions<T> {
         self
     }
 
-    /// The idle timeout, unless [`without_idle_timeout`](Self::without_idle_timeout)
-    /// turned it off.
+    /// The idle timeout in force.
     #[must_use]
-    pub fn idle(&self) -> Option<Duration> {
+    pub fn idle(&self) -> Duration {
         self.inner.idle
     }
 
@@ -613,9 +642,7 @@ impl<T: SessionData> Sessions<T> {
     /// half the timeout (or an active session could lapse between two reseals) and
     /// never under a second.
     fn refresh(&self) -> u64 {
-        let Some(idle) = self.inner.idle else {
-            return u64::MAX;
-        };
+        let idle = self.inner.idle;
         let wanted = self
             .inner
             .idle_refresh
@@ -656,9 +683,7 @@ impl<T: SessionData> Sessions<T> {
 
     /// Whether a session last active at `seen` is past the idle timeout.
     fn idle_lapsed(&self, seen: u64) -> bool {
-        self.inner
-            .idle
-            .is_some_and(|idle| now().saturating_sub(seen) >= idle.as_secs())
+        now().saturating_sub(seen) >= self.inner.idle.as_secs()
     }
 
     /// Also open sessions sealed with `key`, the secret before a rotation. Drop it
@@ -743,7 +768,7 @@ impl<T: SessionData> Sessions<T> {
             expires: (now() + self.inner.max_age.as_secs())
                 .min(issued.saturating_add(self.inner.absolute.as_secs())),
             issued,
-            seen: self.inner.idle.map(|_| seen),
+            seen: Some(seen),
             data: data.clone(),
         };
         let plain = serde_json::to_string(&sealed).unwrap_or_default();
@@ -828,7 +853,7 @@ impl<T: SessionData> Sessions<T> {
         let Opened::Live(presented, mut seen) = opened else {
             return Some(opened);
         };
-        if self.inner.idle.is_some() {
+        {
             let seen_name = seen_name(name);
             if let Some(later) = cookies
                 .iter()
@@ -890,7 +915,7 @@ impl<T: SessionData> Sessions<T> {
         let session = Session::<T>::default();
         {
             let mut inner = session.inner();
-            inner.idle = this.inner.idle;
+            inner.idle = Some(this.inner.idle);
             inner.absolute = Some(this.inner.absolute);
         }
         let (mut refused, mut unchecked, mut legacy) = (false, false, false);
@@ -964,7 +989,6 @@ impl<T: SessionData> Sessions<T> {
                 && !failed
                 && !unchecked
                 && active
-                && this.inner.idle.is_some()
                 && inner
                     .seen
                     .is_some_and(|seen| now.saturating_sub(seen) >= this.refresh()))
@@ -1013,18 +1037,14 @@ impl<T: SessionData> Sessions<T> {
         let mut set = Vec::new();
         if let Some(legacy) = this.inner.legacy.as_ref().filter(|_| drop_legacy) {
             set.extend(this.named_cookie(legacy.clone(), String::new(), 0));
-            if this.inner.idle.is_some() {
-                set.extend(this.named_cookie(seen_name(legacy), String::new(), 0));
-            }
+            set.extend(this.named_cookie(seen_name(legacy), String::new(), 0));
         }
         match reseal {
             Some((id, issued, seen, data)) => set.extend(this.set_cookie(&id, issued, seen, &data)),
             // Take a refused session's cookies away rather than open them every request.
             None if refused => {
                 set.extend(this.cookie(String::new(), 0));
-                if this.inner.idle.is_some() {
-                    set.extend(this.named_cookie(this.seen_cookie_name(), String::new(), 0));
-                }
+                set.extend(this.named_cookie(this.seen_cookie_name(), String::new(), 0));
             }
             None => {}
         }
@@ -1039,7 +1059,7 @@ impl<T: SessionData> Sessions<T> {
         for v in set {
             h.append(header::SET_COOKIE, v);
         }
-        if let (Some(idle), Some(seen)) = (this.inner.idle, seen) {
+        if let (idle, Some(seen)) = (this.inner.idle, seen) {
             let left = idle.as_secs().saturating_sub(now.saturating_sub(seen));
             h.insert(IDLE_REMAINING_HEADER, HeaderValue::from(left));
             h.append(header::VARY, HeaderValue::from_static("cookie"));
@@ -1406,25 +1426,11 @@ mod env_tests {
             source(Some("8h")).inner.idle_source.name(IDLE_TIMEOUT_VAR),
             "SESSION_IDLE_TIMEOUT"
         );
-        assert_eq!(
-            source(Some("off")).inner.idle_source.name(IDLE_TIMEOUT_VAR),
-            "SESSION_IDLE_TIMEOUT"
-        );
         let overridden = source(Some("8h")).idle_timeout(Duration::from_mins(15));
         assert_eq!(
             overridden.inner.idle_source.name(IDLE_TIMEOUT_VAR),
             "builder"
         );
-        assert_eq!(
-            source(None)
-                .without_idle_timeout()
-                .inner
-                .idle_source
-                .name(IDLE_TIMEOUT_VAR),
-            "builder"
-        );
-        assert_eq!(idle_text(Some(Duration::from_mins(30))), "1800s");
-        assert_eq!(idle_text(None), "off");
     }
 
     #[test]
@@ -1442,6 +1448,11 @@ mod env_tests {
         assert_eq!(abs(Some(" ")).unwrap(), ABSOLUTE_LIFETIME, "blank is unset");
         assert_eq!(abs(Some("12h")).unwrap(), Duration::from_hours(12));
         assert_eq!(abs(Some("14d")).unwrap(), Duration::from_hours(14 * 24));
+        assert_eq!(
+            abs(Some("30d")).unwrap(),
+            MAX_ABSOLUTE_LIFETIME,
+            "the bound is allowed"
+        );
         assert_eq!(abs(Some("90m")).unwrap(), Duration::from_mins(90));
         for bad in [
             "0h",
@@ -1451,6 +1462,7 @@ mod env_tests {
             "1.5h",
             "forever",
             "off",
+            "31d",
             "99999999999999999d",
         ] {
             let e = abs(Some(bad))
@@ -1479,11 +1491,6 @@ mod env_tests {
             Duration::from_hours(1),
             "equal is allowed"
         );
-        assert_eq!(
-            build(Some("off"), Some("10m")).unwrap().absolute(),
-            Duration::from_mins(10),
-            "no idle timeout, nothing to undercut"
-        );
         let source =
             |sessions: &Sessions<D>| sessions.inner.absolute_source.name(ABSOLUTE_LIFETIME_VAR);
         assert_eq!(source(&build(None, None).unwrap()), "default");
@@ -1511,25 +1518,25 @@ mod env_tests {
             pairs.extend(value.map(|v| (IDLE_TIMEOUT_VAR, v)));
             Sessions::<D>::from_vars("myapp", "s", age, true, vars(&pairs)).map(|s| s.idle())
         };
+        assert_eq!(idle(None).unwrap(), IDLE_TIMEOUT, "unset keeps the default");
+        assert_eq!(idle(Some(" ")).unwrap(), IDLE_TIMEOUT, "blank is unset");
+        assert_eq!(idle(Some("30m")).unwrap(), Duration::from_mins(30));
+        assert_eq!(idle(Some("90s")).unwrap(), Duration::from_secs(90));
+        assert_eq!(idle(Some("8h")).unwrap(), Duration::from_hours(8));
         assert_eq!(
-            idle(None).unwrap(),
-            Some(IDLE_TIMEOUT),
-            "unset keeps the default"
+            idle(Some("7d")).unwrap(),
+            MAX_IDLE_TIMEOUT,
+            "the bound is allowed"
         );
-        assert_eq!(
-            idle(Some(" ")).unwrap(),
-            Some(IDLE_TIMEOUT),
-            "blank is unset"
-        );
-        assert_eq!(idle(Some("30m")).unwrap(), Some(Duration::from_mins(30)));
-        assert_eq!(idle(Some("90s")).unwrap(), Some(Duration::from_secs(90)));
-        assert_eq!(idle(Some("8h")).unwrap(), Some(Duration::from_hours(8)));
-        assert_eq!(
-            idle(Some("14d")).unwrap(),
-            Some(Duration::from_hours(14 * 24))
-        );
-        assert_eq!(idle(Some("off")).unwrap(), None);
-        assert_eq!(idle(Some("OFF")).unwrap(), None);
+        for off in ["off", "OFF"] {
+            let e = idle(Some(off)).err().expect("off is refused");
+            assert!(
+                e.to_string().contains("every session has an idle timeout"),
+                "{e}"
+            );
+        }
+        let e = idle(Some("8d")).err().expect("over 7 days is refused");
+        assert!(e.to_string().contains("longer than the 7 days"), "{e}");
         for bad in [
             "0m",
             "30",
@@ -1550,15 +1557,11 @@ mod env_tests {
             "s",
             age,
             true,
-            vars(&[("SESSION_SECRET", &s), (IDLE_TIMEOUT_VAR, "off")]),
+            vars(&[("SESSION_SECRET", &s), (IDLE_TIMEOUT_VAR, "8h")]),
         )
         .unwrap()
         .idle_timeout(Duration::from_mins(15));
-        assert_eq!(
-            built.idle(),
-            Some(Duration::from_mins(15)),
-            "the builder wins"
-        );
+        assert_eq!(built.idle(), Duration::from_mins(15), "the builder wins");
     }
 
     #[test]
@@ -1653,16 +1656,33 @@ mod tests {
 
     fn sessions() -> Sessions<Data> {
         Sessions::new(Key::generate(), "sid", Duration::from_secs(3600), true)
-            .without_idle_timeout()
+            .idle_timeout(MAX_IDLE_TIMEOUT)
     }
 
     #[test]
     fn sessions_end_when_idle_and_after_a_day_by_default() {
         let s = Sessions::<Data>::new(Key::generate(), "sid", Duration::from_secs(3600), true);
-        assert_eq!(s.idle(), Some(IDLE_TIMEOUT));
+        assert_eq!(s.idle(), IDLE_TIMEOUT);
         assert_eq!(IDLE_TIMEOUT, Duration::from_mins(30));
         assert_eq!(s.inner.absolute, ABSOLUTE_LIFETIME);
-        assert_eq!(s.without_idle_timeout().idle(), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "longer than the 7 days")]
+    fn an_idle_timeout_over_seven_days_fails_at_startup() {
+        let _ = sessions().idle_timeout(MAX_IDLE_TIMEOUT + Duration::from_secs(1));
+    }
+
+    #[test]
+    #[should_panic(expected = "longer than the 30 days")]
+    fn an_absolute_lifetime_over_thirty_days_fails_at_startup() {
+        let _ = sessions().absolute_lifetime(MAX_ABSOLUTE_LIFETIME + Duration::from_secs(1));
+    }
+
+    #[test]
+    #[should_panic(expected = "longer than the 30 days")]
+    fn a_max_age_over_thirty_days_fails_at_startup() {
+        let _ = Sessions::<Data>::new(Key::generate(), "sid", MAX_ABSOLUTE_LIFETIME * 2, true);
     }
 
     #[test]
@@ -2076,26 +2096,6 @@ mod tests {
         assert_eq!(text(res).await, "Some(5)");
     }
 
-    #[tokio::test]
-    async fn without_an_idle_timeout_nothing_changes() {
-        let s = sessions();
-        let v = s.seal("abc", &Data { user: Some(1) });
-        assert!(s.unseal(&v).is_some());
-        let res = get_with(idle_app(&s), "/who", Some(&format!("__Host-sid={v}"))).await;
-        assert!(!res.headers().contains_key(IDLE_REMAINING_HEADER));
-        assert!(!res.headers().contains_key(header::SET_COOKIE));
-        // A cookie sealed before the timeout was set was last active when it began.
-        let old = format!(
-            "__Host-sid={}",
-            s.seal_begun("abc", now() - 3600, now(), &Data { user: Some(1) })
-        );
-        let idle = s.clone().idle_timeout(Duration::from_mins(15));
-        assert_eq!(
-            text(get_with(idle_app(&idle), "/who", Some(&old)).await).await,
-            "None"
-        );
-    }
-
     fn who() -> Router {
         Router::new()
             .route(
@@ -2482,10 +2482,9 @@ mod tests {
         let a_minute_left = lenient.seal_begun("abc", now() - 7140, now(), &data);
         assert!(s.unseal(&a_minute_left).is_some());
         // The default never undercuts a longer max_age.
-        let year = Duration::from_hours(365 * 24);
-        let long = Sessions::<Data>::new(Key::generate(), "sid", year, true);
+        let long = Sessions::<Data>::new(Key::generate(), "sid", MAX_ABSOLUTE_LIFETIME, true);
         assert!(
-            long.unseal(&long.seal_begun("abc", now() - 200 * 86_400, now(), &data))
+            long.unseal(&long.seal_begun("abc", now() - 20 * 86_400, now(), &data))
                 .is_some()
         );
     }
