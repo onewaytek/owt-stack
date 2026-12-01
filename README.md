@@ -381,27 +381,30 @@ its next request, on every replica.
 half an hour is signed out, whatever `max_age` says, and each refresh of the
 last-active time sends a `Set-Cookie`, which makes that response private to shared
 caches. That suits staff areas and health data; a public or low-risk app (a game, a
-reading site) usually wants days or none. `Sessions::from_env` and `from_vars` read
+reading site) usually wants days, at most 7 (`session::MAX_IDLE_TIMEOUT`): every
+session has an idle timeout, and lives at most 30 days (`session::MAX_ABSOLUTE_LIFETIME`)
+however active. `Sessions::from_env` and `from_vars` read
 it from the environment:
 
 | Variable | Value | Unset |
 |---|---|---|
-| `SESSION_IDLE_TIMEOUT` | Whole seconds, minutes, hours or days (`90s`, `30m`, `8h`, `14d`), or `off` for none. Zero, a bare number or another unit is an error at startup. | 30 minutes (`session::IDLE_TIMEOUT`); blank is unset |
-| `SESSION_ABSOLUTE_LIFETIME` | Whole seconds, minutes, hours or days (`12h`, `14d`), above zero and at least the idle timeout in force (unless that is `off`). Zero, a bare number, `off`, another unit or a lifetime shorter than the idle timeout is an error at startup, naming the variable. | 24 hours (`session::ABSOLUTE_LIFETIME`); blank is unset |
+| `SESSION_IDLE_TIMEOUT` | Whole seconds, minutes, hours or days (`90s`, `30m`, `8h`, `7d`), at most `7d`. Zero, `off`, over 7 days, a bare number or another unit is an error at startup. | 30 minutes (`session::IDLE_TIMEOUT`); blank is unset |
+| `SESSION_ABSOLUTE_LIFETIME` | Whole seconds, minutes, hours or days (`12h`, `14d`), above zero, at most `30d` and at least the idle timeout in force. Zero, a bare number, `off`, another unit, over 30 days or a lifetime shorter than the idle timeout is an error at startup, naming the variable. | 24 hours (`session::ABSOLUTE_LIFETIME`); blank is unset |
 
 The OpenShift template passes it as a parameter (default `30m`), so an app sets
-`SESSION_IDLE_TIMEOUT=14d` or `off` in `params.env`. A builder call after `from_env`
-(`idle_timeout(d)`, `without_idle_timeout()`) wins over the variable, so an app that
+`SESSION_IDLE_TIMEOUT=7d` in `params.env`. A builder call after `from_env`
+(`idle_timeout(d)`) wins over the variable, so an app that
 must keep a short timeout (staff-only, health data) calls it in code and the setting
 cannot loosen it. The first request through `Sessions::layer` logs the idle timeout
 in force and what set it at `info` (`session idle timeout idle_timeout=1800s
-source=default`; the source is `default`, `SESSION_IDLE_TIMEOUT` or `builder`; the
-timeout is `off` when none) and, in a second line, the absolute lifetime the same way
+source=default`; the source is `default`, `SESSION_IDLE_TIMEOUT` or `builder`) and, in a second line, the absolute lifetime the same way
 (`session absolute lifetime absolute_lifetime=86400s source=default`; the source is
 `default`, `SESSION_ABSOLUTE_LIFETIME` or `builder`), so a manifest's value that the
 app's code overrode shows in the log. `absolute_lifetime(d)` after `from_env` wins over
 `SESSION_ABSOLUTE_LIFETIME` as the idle builder calls win over theirs. A mixed app keeps the app-wide session long and puts
-`StepUpGate::new(window)` on its staff router instead.
+`StepUpGate::new(window)` on its staff router instead. The builders refuse values
+outside the bounds too: `idle_timeout` over 7 days, and `absolute_lifetime` or
+`Sessions::new`'s `max_age` over 30 days, panic as the app starts, naming the bound.
 
 ```rust
 # fn main() -> anyhow::Result<()> {
@@ -419,17 +422,18 @@ let env = |idle: &'static str| {
     }
 };
 let max_age = Duration::from_secs(14 * 86_400);
-let reading = Sessions::<SessionData>::from_vars("myapp", "__Host-session", max_age, true, env("14d"))?;
-assert_eq!(reading.idle(), Some(Duration::from_secs(14 * 86_400)));
+let reading = Sessions::<SessionData>::from_vars("myapp", "__Host-session", max_age, true, env("7d"))?;
+assert_eq!(reading.idle(), Duration::from_secs(7 * 86_400));
 assert_eq!(reading.absolute(), Duration::from_secs(30 * 86_400));
-let game = Sessions::<SessionData>::from_vars("myapp", "__Host-session", max_age, true, env("off"))?;
-assert_eq!(game.idle(), None);
+// No session goes without an idle timeout, nor idles past a week.
+assert!(Sessions::<SessionData>::from_vars("myapp", "__Host-session", max_age, true, env("off")).is_err());
+assert!(Sessions::<SessionData>::from_vars("myapp", "__Host-session", max_age, true, env("14d")).is_err());
 let unset = Sessions::<SessionData>::from_vars("myapp", "__Host-session", max_age, true, env(""))?;
-assert_eq!(unset.idle(), Some(IDLE_TIMEOUT), "30 minutes");
+assert_eq!(unset.idle(), IDLE_TIMEOUT, "30 minutes");
 // Code wins: a staff app pins its own window whatever the environment says.
-let staff = Sessions::<SessionData>::from_vars("myapp", "__Host-session", max_age, true, env("off"))?
+let staff = Sessions::<SessionData>::from_vars("myapp", "__Host-session", max_age, true, env("7d"))?
     .idle_timeout(Duration::from_mins(15));
-assert_eq!(staff.idle(), Some(Duration::from_mins(15)));
+assert_eq!(staff.idle(), Duration::from_mins(15));
 let capped = staff.absolute_lifetime(Duration::from_hours(12));
 assert_eq!(capped.absolute(), Duration::from_hours(12));
 # Ok(()) }
@@ -465,8 +469,7 @@ request whose session stands carries
 Turning the timeout on (an upgrade to a build where it is the default included) ends
 every session older than it (a cookie sealed without the last-active time counts from
 its sign-in), and replicas without it drop the time when they reseal: enable it once
-every replica runs a build that knows it, or call `without_idle_timeout()` until
-then.
+every replica runs a build that knows it.
 
 ```rust,no_run
 use std::time::Duration;
@@ -914,6 +917,20 @@ with `status` and `latency_ms`, so a plain log shows how each request ended (a 4
 or a timeout that logs nothing else included) next to its method, route and id. The
 fields are on the event, not the span, so an OTLP export carries them once, as an event
 of the span.
+
+`request done` is DEBUG instead of INFO for a quiet response that succeeded (status
+below 400): the probes (routes `/healthz` and `/readyz`, `owt_web::trace::QUIET_ROUTES`),
+static files served by `Assets`, and any response marked `owt_web::trace::Quiet`, which
+the middleware `owt_web::trace::quiet` adds to the routes it wraps. A quiet route that
+fails (a missing file's 404, `/readyz`'s 503) stays INFO.
+
+```rust,no_run
+use axum::{Router, middleware::map_response, routing::get};
+
+let app: Router = Router::new()
+    .route("/metrics", get(|| async { "" }).layer(map_response(owt_web::trace::quiet)))
+    .layer(axum::middleware::from_fn(owt_web::trace::request_span));
+```
 
 `Stack::apply` mounts it outermost. An app composing by hand adds it last with
 `Router::layer` (after routing, where the matched route is known), and drops
@@ -5259,6 +5276,32 @@ db.close().await;
 # }
 ```
 
+**Migrations as the owner, not a superuser.** `DATABASE_URL`'s role is usually a
+superuser, and a superuser skips row-level security entirely, `FORCE ROW LEVEL
+SECURITY` included: a migration that reads a forced table (a backfill joining a
+tenant table, say) sees every row in the tests and none in a deployment, where it runs
+as the schema's owner. `TestSchema::create_owned` makes the schema's owner a role of
+its own (named as the schema; `NOSUPERUSER NOBYPASSRLS`, dropped with it) and runs the
+pool as that role, so the migrations and the test meet the policies as a deployment
+does. `OWT_TEST_OWNER=1` in the environment turns every `TestSchema::create` into
+`create_owned`, so a suite switches without a code change (an app's `just test`
+recipe or CI's `extra-env`). It is opt-in: a migration that needs a superuser (an
+untrusted extension, a role, a `public` object) or a test that inspects other
+sessions fails under it, as the migration would in a deployment. `DATABASE_URL`'s role
+needs `CREATEROLE`; the shared test server's superuser has it.
+
+```rust,no_run
+use owt_test::schema::TestSchema;
+
+# async fn run() {
+let Some(db) = TestSchema::create_owned(env!("CARGO_MANIFEST_DIR")).await else {
+    return;
+};
+// migrations and queries on `db.pool()` run as the schema's owner, under its RLS
+db.close().await;
+# }
+```
+
 Tests that keep `#[sqlx::test]` need a server of their own per checkout.
 
 `owt_test::Server::spawn(router)` serves on an ephemeral port for WebSocket and SSE
@@ -6504,7 +6547,7 @@ optional: until it exists, the app starts without it. A variable the template se
 `RUST_LOG` is the template's `RUST_LOG` parameter (default `info`), so a narrower
 filter goes in `params.env` (`RUST_LOG=info,myapp=debug`), or in a task's
 `jobs/<JOB>.env` for that task alone. `SESSION_IDLE_TIMEOUT` is a parameter too
-(default `30m`): a low-risk app sets `SESSION_IDLE_TIMEOUT=14d` or `off` in
+(default `30m`): a low-risk app sets up to `SESSION_IDLE_TIMEOUT=7d` in
 `params.env`. A
 Secret's change reaches pods only when they start, so restart after one.
 
@@ -7393,6 +7436,31 @@ The router example under "Wiring an app" composes the layers; beyond it:
   ```
 
 ## Upgrading from 0.15
+
+- **Sessions are bounded** (breaking): every session has an idle timeout of at most 7
+  days and an absolute lifetime of at most 30 days. `Sessions::without_idle_timeout()`
+  is gone and `Sessions::idle()` returns a `Duration`; an app calling it sets
+  `idle_timeout(session::MAX_IDLE_TIMEOUT)` (or less) instead. `SESSION_IDLE_TIMEOUT=off`
+  or over `7d`, and `SESSION_ABSOLUTE_LIFETIME` over `30d`, fail at startup: fix the
+  deployment's `params.env` (or the chart's `sessionIdleTimeout`) before rolling out.
+  `idle_timeout`, `absolute_lifetime` and `Sessions::new`'s `max_age` past the bounds
+  panic at startup. The first rollout ends every session older than the new idle
+  timeout.
+- **A NUL character in request text is a 400** (`owt_web::nul`, mounted by `Stack`),
+  in the path, the query, and form, JSON and multipart text fields, and Postgres'
+  refusal of one (`Error::Db`, SQLSTATE `22021`/`22P05`) maps to the same 400 instead
+  of a 500. An app's own NUL-stripping layer for forms is unreachable behind `Stack`
+  and can go.
+- **`request done` is DEBUG for probes and static files** (`owt_web::trace`); mark
+  other routes with `map_response(owt_web::trace::quiet)`.
+- **Template drift** reads `*.yaml` workflows, renamed dependencies, refuses group-level
+  allows in lint tables and, in a workspace, member crates without `[lints] workspace =
+  true`. `just` 1.58 or newer is needed for `owt.just`.
+- **Test migrations as the owner:** run the suite once with `OWT_TEST_OWNER=1`
+  (`TestSchema::create_owned`) to find migrations that only pass as a superuser
+  (row-level security reads); keep it on once they pass.
+- **rc-nightly** holds its own concurrency group (`rc-nightly`) and dispatches the rc
+  release only for a releasable commit: re-vendor `templates/workflows/rc-nightly.yml`.
 
 - **Vendor the scaffolding** ("Scaffolding" under "Commands, CI, releases and
   deployment"): `owt.just`, `.githooks/pre-push`, `rust-toolchain.toml`,
