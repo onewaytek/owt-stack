@@ -126,14 +126,16 @@ db-stop:
 css:
     npm run css:build
 
-# Run the app, rebuilding the stylesheet on change.
+# Run the app, rebuilding the stylesheet on change (`css_watch`).
 dev: css
     #!/usr/bin/env bash
     set -euo pipefail
-    # Invoke the binary directly: npx interposes a chain a single kill won't reach.
-    ./node_modules/.bin/tailwindcss -i assets/app.css -o static/css/app.css --watch=always &
-    watcher=$!
-    trap 'kill $watcher 2>/dev/null' EXIT
+    watch={{ quote(css_watch) }}
+    if [ -n "$watch" ]; then
+        bash -c "exec $watch" &
+        watcher=$!
+        trap 'kill $watcher 2>/dev/null || true' EXIT
+    fi
     cargo run
 
 # The migrations come first: `lint`, `doc` and `test` compile the `query!` macros,
@@ -208,6 +210,12 @@ migrate_command := "sqlx migrate run"
 
 # RUST_TEST_THREADS for `test`; empty for one per core.
 test_threads := ""
+
+# The watcher `just dev` runs beside the app, rebuilding the stylesheet on change: the
+# Tailwind CLI by default, invoked directly because npx interposes a chain a single kill
+# won't reach. An app without Tailwind sets its own command, or "" for none (`css`
+# still builds the stylesheet once).
+css_watch := "./node_modules/.bin/tailwindcss -i assets/app.css -o static/css/app.css --watch=always"
 
 # docker compose where Docker is, podman compose otherwise.
 compose := `if docker compose version >/dev/null 2>&1; then echo "docker compose"; else echo "podman compose"; fi`

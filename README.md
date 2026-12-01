@@ -5393,6 +5393,7 @@ import 'owt.just'
 
 migrate_command := "SQLX_OFFLINE=true cargo run --locked -- migrate"  # an app on owt-accounts' ledger
 test_threads := "4"  # RUST_TEST_THREADS for `just test`, where pools time out under more
+css_watch := "npm run css:watch"  # `just dev`'s stylesheet watcher: Tailwind's CLI by default, "" for none
 
 # ---- app recipes ----
 ```
