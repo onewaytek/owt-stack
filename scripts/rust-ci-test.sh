@@ -296,6 +296,16 @@ check "releasable: a breaking ci! commit releases" "$(unreleased)" release
 git -C "$rcrepo" tag v2.0.0-rc.1 rc
 echo e >"$rcrepo/e" && git -C "$rcrepo" add e && git -C "$rcrepo" commit -q -m "test: e" -m "BREAKING CHANGE: f"
 check "releasable: a BREAKING CHANGE footer releases" "$(unreleased)" release
+git -C "$rcrepo" tag v3.0.0-rc.1 rc
+echo g >"$rcrepo/g" && git -C "$rcrepo" add g && git -C "$rcrepo" commit -q -m "chore: g" -m "* docs: h
+
+  breaking change: i"
+check "releasable: an indented, lower-case footer in a squash body releases" "$(unreleased)" release
+git -C "$rcrepo" tag v4.0.0-rc.1 rc
+echo j >"$rcrepo/j" && git -C "$rcrepo" add j && git -C "$rcrepo" commit -q -m "docs: breaking change notes" -m "No BREAKING CHANGE here."
+check "releasable: the words in a subject or mid-line release nothing" "$(unreleased)" nothing
+echo k >"$rcrepo/k" && git -C "$rcrepo" add k && git -C "$rcrepo" commit -q -m "Revert \"docs: d\"" -m "This reverts commit 0000000."
+check "releasable: a git revert releases" "$(unreleased)" release
 
 [ "$fails" = 0 ] || { echo "$fails rust-ci test(s) failed"; exit 1; }
 echo "rust-ci tests passed"

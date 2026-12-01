@@ -258,7 +258,9 @@ jobs:
           # Whether rc is worth a release run (see the header), read by "Release rc":
           # on a sync, `unreleased` when HEAD carries code no rc release has; always,
           # `releasable` when a commit since the last tag is one semantic-release
-          # releases (feat, fix, perf, revert, a `!` or a BREAKING CHANGE footer).
+          # releases (feat, fix, perf, revert, a `!` or a BREAKING CHANGE footer). The
+          # patterns are as loose as its parser's (any case and an indent or `*` before
+          # the footer, `Revert ...` subjects), so the gate never skips what it releases.
           # Both are captured before grep, so its early exit can't fail a pipe.
           assess() {
             local tag subjects bodies
@@ -273,8 +275,8 @@ jobs:
             fi
             subjects=$(git log --format=%s "${tag}..HEAD")
             bodies=$(git log --format=%b "${tag}..HEAD")
-            if grep -qE '^((feat|fix|perf|revert)(\([^)]*\))?!?|[a-z]+(\([^)]*\))?!): |^Revert "' <<<"$subjects" \
-              || grep -qE '^BREAKING[ -]CHANGE: ' <<<"$bodies"; then
+            if grep -qE '^((feat|fix|perf|revert)(\(.*\))?!?|[A-Za-z0-9_]*(\(.*\))?!): |^[Rr]evert[[:space:]]' <<<"$subjects" \
+              || grep -qiE '^[[:space:]*|]*BREAKING[ -]CHANGE[:[:space:]]' <<<"$bodies"; then
               echo "releasable=true" >> "$GITHUB_OUTPUT"
             else
               echo "nothing releasable since ${tag} (only chore, docs, ci, ...): no release run"
