@@ -216,7 +216,7 @@ impl CrossOrigin {
 /// What a refusal logs for the request's target: the matched route template
 /// ([`MatchedPath`](axum::extract::MatchedPath), e.g. `/login/link/{token}`), or, for a
 /// path no route matched, the path with each opaque segment replaced by `{masked}`, so
-/// a token, an id or an address in the URL never reaches the log.
+/// a token or an address in the URL stays out of the log (a short numeric id shows).
 fn logged_route(req: &Request) -> String {
     match req.extensions().get::<axum::extract::MatchedPath>() {
         Some(m) => m.as_str().to_owned(),
@@ -224,16 +224,19 @@ fn logged_route(req: &Request) -> String {
     }
 }
 
-/// `path` with every opaque segment masked: one of 16 bytes or more, one of 8 or more
-/// with a digit, or one carrying `@` or a percent escape. Short words (`/admin/users`)
-/// stay readable.
+/// `path` with every opaque segment masked. A segment stays readable when it is a
+/// short word (under 16 bytes of lower-case letters, `-`, `_` and `.`: `/admin/users`)
+/// or short and with digits but under 8 bytes (`/items/42`, `/v2`). Anything else is
+/// masked: a long segment, an upper-case letter (base64url), a digit in 8 bytes or
+/// more, `@`, a percent escape or any other punctuation.
 fn masked_path(path: &str) -> String {
     path.split('/')
         .map(|seg| {
-            let opaque = seg.len() >= 16
-                || (seg.len() >= 8 && seg.bytes().any(|b| b.is_ascii_digit()))
-                || seg.contains(['@', '%']);
-            if opaque { "{masked}" } else { seg }
+            let word = |b: u8| b.is_ascii_lowercase() || matches!(b, b'-' | b'_' | b'.');
+            let readable = seg.len() < 16
+                && seg.bytes().all(|b| word(b) || b.is_ascii_digit())
+                && (seg.len() < 8 || seg.bytes().all(word));
+            if readable { seg } else { "{masked}" }
         })
         .collect::<Vec<_>>()
         .join("/")
@@ -293,6 +296,18 @@ mod tests {
         );
         assert_eq!(masked_path("/orders/ord12345"), "/orders/{masked}");
         assert_eq!(masked_path("/u/ann@x.test/a%20b"), "/u/{masked}/{masked}");
+        // Short tokens without a digit: base64url's upper case and punctuation.
+        assert_eq!(masked_path("/r/QwErTyUi"), "/r/{masked}");
+        assert_eq!(
+            masked_path("/r/AbCd/x=y/a+b"),
+            "/r/{masked}/{masked}/{masked}"
+        );
+        assert_eq!(masked_path("/r/abcdefabcdefabcd"), "/r/{masked}");
+        assert_eq!(
+            masked_path("/api/v2/sign-in/well_known.txt"),
+            "/api/v2/sign-in/well_known.txt"
+        );
+        assert_eq!(masked_path("/"), "/");
     }
 
     fn post(c: &CrossOrigin, pairs: &[(&'static str, &'static str)]) -> Result<(), Refusal> {

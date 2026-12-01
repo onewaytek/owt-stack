@@ -175,7 +175,10 @@ none (`myapp=info` becomes `warn,myapp=info`, `logging::with_default_level`), be
 filter of targets alone turns off the rest, and with them the warnings and errors the
 shared crates log: owt-web's 500 causes and cross-origin refusals, owt-audit's
 failures, the panic hook's line. A bare level the operator writes is kept, `off`
-included. A blank or unparsable `RUST_LOG` falls back to `default_filter`.
+included, wherever it stands in the list; spaces around a directive are removed, so
+`myapp=debug, info` means what it says (`EnvFilter` alone reads ` info` as a target). A
+blank `RUST_LOG` falls back to `default_filter`; so does one that does not parse
+(`myapp=inof`), as a whole, and `init` names it and the filter in use on stderr.
 
 A credential is read with `env::secret`, which returns a
 `logging::Sensitive<String>` that prints as `[redacted]` (`expose()` reads it), so
@@ -729,8 +732,11 @@ the handler and write `<script nonce="{{ nonce }}">`.
   before the long part and lets the page poll for the result.
 - **A refusal is logged** at WARN with its reason, the method and the matched route
   template (`/login/link/{token}`), or, for a path no route matched, the path with its
-  opaque segments (16 bytes or more, 8 or more with a digit, or carrying `@` or `%`)
-  shown as `{masked}`, so a token or an address in the URL stays out of the log.
+  opaque segments shown as `{masked}`, so a token or an address in the URL stays out
+  of the log. A segment stays readable only as a short word (under 16 bytes of
+  lower-case letters, `-`, `_`, `.`) or with digits under 8 bytes (`/items/42`);
+  a lower-case token under 16 bytes without a digit is not told from a word, so a
+  secret belongs in a routed path parameter, where the template is what is logged.
 - **Trusted origins** are `scheme://host[:port]`; anything else (`null`, a wildcard,
   a bare host, a path, or `https://` from `https://$HOST` with `HOST` blank) is
   refused at start rather than trusting every sandboxed frame or silently nothing.

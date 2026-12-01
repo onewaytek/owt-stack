@@ -170,28 +170,44 @@ fn log_panic(info: &std::panic::PanicHookInfo<'_>) {
 }
 
 /// The filter `init` installs: `RUST_LOG` when it is set, not blank and parses, else
-/// `default`, each through [`with_default_level`].
+/// `default`, each through [`with_default_level`]. A `RUST_LOG` that does not parse is
+/// named on stderr with the filter used in its place, so an operator's typo is not
+/// silent (the subscriber is not installed yet, so this is a plain line).
 fn env_filter(rust_log: Option<String>, default: &str) -> EnvFilter {
-    rust_log
-        .filter(|s| !s.trim().is_empty())
-        .and_then(|s| EnvFilter::try_new(with_default_level(&s)).ok())
-        .unwrap_or_else(|| EnvFilter::new(with_default_level(default)))
+    if let Some(spec) = rust_log.filter(|s| !s.trim().is_empty()) {
+        match EnvFilter::try_new(with_default_level(&spec)) {
+            Ok(filter) => return filter,
+            Err(e) => eprintln!(
+                "RUST_LOG `{spec}` is not a valid filter ({e}); using the default `{}`",
+                with_default_level(default)
+            ),
+        }
+    }
+    EnvFilter::new(with_default_level(default))
 }
 
 /// `spec` with `warn,` in front when it names no bare level. A filter of targets alone
 /// (`myapp=info,tower_http=info`) turns off every target it does not name, so the
 /// warnings and errors the shared crates log (owt-web's 500 causes and refusals,
 /// owt-audit's failures, the panic hook's line) would vanish. A bare level the operator
-/// wrote (`info`, `error`, even `off`) is kept as written.
+/// wrote (`info`, `ERROR`, `3`, even `off`) is kept, wherever it stands in the list.
+///
+/// Whitespace around a directive is removed and empty directives are dropped:
+/// `EnvFilter` reads a padded level (`myapp=debug, info`) as a target named ` info`,
+/// which would leave the filter without the level the operator wrote.
 pub fn with_default_level(spec: &str) -> String {
-    // An empty directive parses as a level (ERROR), so it is skipped.
-    let has_level = spec
+    let directives: Vec<&str> = spec
         .split(',')
         .map(str::trim)
-        .any(|d| !d.is_empty() && d.parse::<tracing_subscriber::filter::LevelFilter>().is_ok());
+        .filter(|d| !d.is_empty())
+        .collect();
+    let has_level = directives
+        .iter()
+        .any(|d| d.parse::<tracing_subscriber::filter::LevelFilter>().is_ok());
+    let spec = directives.join(",");
     if has_level {
-        spec.to_owned()
-    } else if spec.trim().is_empty() {
+        spec
+    } else if spec.is_empty() {
         "warn".to_owned()
     } else {
         format!("warn,{spec}")
@@ -348,7 +364,15 @@ mod tests {
         assert_eq!(with_default_level("off"), "off");
         assert_eq!(with_default_level("myapp=info"), "warn,myapp=info");
         assert_eq!(with_default_level("myapp"), "warn,myapp");
-        assert_eq!(with_default_level("myapp=info,"), "warn,myapp=info,");
+        assert_eq!(with_default_level("myapp=info,"), "warn,myapp=info");
+        assert_eq!(with_default_level("myapp=debug,TRACE"), "myapp=debug,TRACE");
+        assert_eq!(with_default_level("myapp=debug,3"), "myapp=debug,3");
+        // A span directive is no bare level, with or without a target.
+        assert_eq!(
+            with_default_level("myapp[req{id=7}]=debug"),
+            "warn,myapp[req{id=7}]=debug"
+        );
+        assert_eq!(with_default_level("[req]=info"), "warn,[req]=info");
         let out = filtered(env_filter(None, "info"));
         assert!(
             out.contains("shared info") && out.contains("app info"),
@@ -356,6 +380,37 @@ mod tests {
         );
         let out = filtered(env_filter(Some("off".into()), "info"));
         assert!(out.is_empty(), "{out}");
+    }
+
+    /// `EnvFilter` takes a padded level for a target, which turns the level into
+    /// nothing; the filter `init` builds reads it as the level.
+    #[test]
+    fn a_padded_level_is_a_level() {
+        let raw = filtered(EnvFilter::new("myapp=info, warn"));
+        assert!(!raw.contains("shared"), "{raw}");
+
+        assert_eq!(with_default_level("myapp=info, warn"), "myapp=info,warn");
+        assert_eq!(with_default_level(" off "), "off");
+        assert_eq!(with_default_level(" myapp=info , "), "warn,myapp=info");
+        for spec in ["myapp=info, warn", "warn ,myapp=info", "\twarn\n"] {
+            let out = filtered(env_filter(Some(spec.into()), "off"));
+            assert!(out.contains("shared warn"), "{spec:?}: {out}");
+            assert!(!out.contains("shared info"), "{spec:?}: {out}");
+        }
+        let out = filtered(env_filter(Some("myapp=info, off".into()), "info"));
+        assert!(!out.contains("shared"), "{out}");
+    }
+
+    /// A `RUST_LOG` with a typo gives way to the default filter as a whole.
+    #[test]
+    fn an_unparsable_rust_log_falls_back_to_the_default() {
+        assert!(EnvFilter::try_new(with_default_level("myapp=inof")).is_err());
+        let out = filtered(env_filter(Some("myapp=inof".into()), "myapp=info"));
+        assert!(
+            out.contains("app info") && out.contains("shared warn"),
+            "{out}"
+        );
+        assert!(!out.contains("shared info"), "{out}");
     }
 
     /// Collects everything a layer writes.
