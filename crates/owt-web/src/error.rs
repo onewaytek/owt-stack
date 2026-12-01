@@ -113,7 +113,7 @@ impl Error {
 /// are valid UTF-8, so a NUL is the one byte `22021` can mean for them.
 fn refused_nul(e: &sqlx::Error) -> bool {
     e.as_database_error()
-        .and_then(|d| d.code())
+        .and_then(sqlx::error::DatabaseError::code)
         .is_some_and(|c| c == "22021" || c == "22P05")
 }
 

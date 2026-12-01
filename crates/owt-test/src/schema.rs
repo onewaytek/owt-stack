@@ -533,7 +533,7 @@ mod tests {
             return;
         };
         let (name, admin) = (owned.name().to_owned(), owned.admin.clone());
-        let (user, owner): (String, String) = sqlx::query_as(
+        let (user, schema_owner): (String, String) = sqlx::query_as(
             "SELECT current_user::text, nspowner::regrole::text FROM pg_namespace WHERE nspname = $1",
         )
         .bind(&name)
@@ -541,7 +541,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            (user.as_str(), owner.as_str()),
+            (user.as_str(), schema_owner.as_str()),
             (name.as_str(), name.as_str())
         );
         assert_eq!(

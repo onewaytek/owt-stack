@@ -1529,13 +1529,13 @@ mod env_tests {
             "the bound is allowed"
         );
         for off in ["off", "OFF"] {
-            let e = idle(Some(off)).err().expect("off is refused");
+            let e = idle(Some(off)).expect_err("off is refused");
             assert!(
                 e.to_string().contains("every session has an idle timeout"),
                 "{e}"
             );
         }
-        let e = idle(Some("8d")).err().expect("over 7 days is refused");
+        let e = idle(Some("8d")).expect_err("over 7 days is refused");
         assert!(e.to_string().contains("longer than the 7 days"), "{e}");
         for bad in [
             "0m",

@@ -63,7 +63,6 @@ pub struct Quiet;
 ///     .route("/metrics", get(|| async { "" }).layer(map_response(owt_web::trace::quiet)))
 ///     .layer(axum::middleware::from_fn(owt_web::trace::request_span));
 /// ```
-#[expect(clippy::unused_async, reason = "map_response takes an async fn")]
 pub async fn quiet(mut res: Response) -> Response {
     res.extensions_mut().insert(Quiet);
     res
