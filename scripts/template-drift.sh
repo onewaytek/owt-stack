@@ -55,7 +55,7 @@ rust-toolchain.toml rust-toolchain.toml
 owt-audit.toml .cargo/owt-audit.toml
 EOF
 
-channel() { sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$1" 2>/dev/null | head -1; }
+channel() { [ -f "$1" ] || return 0; sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$1" | head -1; }
 want=$(channel "$stack/rust-toolchain.toml")
 got=$(channel "$app/rust-toolchain.toml")
 if [ -n "$want" ] && [ "$got" != "$want" ]; then

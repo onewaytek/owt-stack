@@ -79,6 +79,9 @@ fresh; rm "$work/app/.githooks/pre-push"
 expect refuse "a missing pre-push hook"
 fresh; edit "$work/app/rust-toolchain.toml" 's/^channel = .*/channel = "1.0.0"/'
 expect refuse "another toolchain channel"
+fresh; rm "$work/app/rust-toolchain.toml"
+expect refuse "a missing rust-toolchain.toml"
+grep -q 'problem(s)' "$work/err" || { echo "FAIL a missing rust-toolchain.toml: the check stopped before its summary"; fails=$((fails + 1)); }
 fresh; rm "$work/app/.cargo/owt-audit.toml"
 expect refuse "missing base audit ignores"
 fresh; edit "$work/app/.github/workflows/ci.yml" 's/skip-unbuilt: true/skip-unbuilt: false/'
