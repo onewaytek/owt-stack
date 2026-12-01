@@ -169,21 +169,28 @@ fn log_panic(info: &std::panic::PanicHookInfo<'_>) {
     );
 }
 
-/// The filter `init` installs: `RUST_LOG` when it is set, not blank and parses, else
-/// `default`, each through [`with_default_level`]. A `RUST_LOG` that does not parse is
-/// named on stderr with the filter used in its place, so an operator's typo is not
-/// silent (the subscriber is not installed yet, so this is a plain line).
-fn env_filter(rust_log: Option<String>, default: &str) -> EnvFilter {
-    if let Some(spec) = rust_log.filter(|s| !s.trim().is_empty()) {
-        match EnvFilter::try_new(with_default_level(&spec)) {
-            Ok(filter) => return filter,
-            Err(e) => eprintln!(
-                "RUST_LOG `{spec}` is not a valid filter ({e}); using the default `{}`",
-                with_default_level(default)
-            ),
-        }
-    }
-    EnvFilter::new(with_default_level(default))
+/// The filter `init` installs, and a warning for it to log once the subscriber is up:
+/// `RUST_LOG` when it is set and not blank, else `default`, each through
+/// [`with_default_level`]. A `RUST_LOG` directive that does not parse (`myapp=inof`) is
+/// left out and the rest are kept, as `EnvFilter`'s lossy parsing does; the warning
+/// names each one left out, so an operator's typo is not silent.
+fn env_filter(rust_log: Option<String>, default: &str) -> (EnvFilter, Option<String>) {
+    let Some(spec) = rust_log.filter(|s| !s.trim().is_empty()) else {
+        return (EnvFilter::new(with_default_level(default)), None);
+    };
+    let (valid, invalid): (Vec<&str>, Vec<&str>) = spec
+        .split(',')
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .partition(|d| d.parse::<tracing_subscriber::filter::Directive>().is_ok());
+    let kept = with_default_level(&valid.join(","));
+    let warning = (!invalid.is_empty()).then(|| {
+        format!(
+            "RUST_LOG directives left out, not valid: `{}`; filtering by `{kept}`",
+            invalid.join("`, `")
+        )
+    });
+    (EnvFilter::new(kept), warning)
 }
 
 /// `spec` with `warn,` in front when it names no bare level. A filter of targets alone
@@ -234,7 +241,10 @@ impl Drop for Guard {
 /// Install the global subscriber. Call once, first thing in `main`; a second call
 /// (or a test harness's own subscriber) leaves the first in place.
 pub fn init(opts: &Options) -> Guard {
-    let filter = env_filter(std::env::var("RUST_LOG").ok(), &opts.default_filter);
+    let (filter, warning) = env_filter(std::env::var("RUST_LOG").ok(), &opts.default_filter);
+    // What goes wrong before the subscriber is up is logged through it once it is, so
+    // it reaches the same stream in the same format (JSON included).
+    let mut notes: Vec<String> = warning.into_iter().collect();
     let fmt_layer = fmt_layer(opts, std::io::stderr, None);
     if opts.json {
         std::panic::set_hook(Box::new(log_panic));
@@ -266,15 +276,15 @@ pub fn init(opts: &Options) -> Guard {
             };
             let exporter = if endpoint.to_ascii_lowercase().starts_with("https://") {
                 build(Some(ClientTlsConfig::new().with_enabled_roots())).or_else(|e| {
-                    eprintln!(
+                    notes.push(format!(
                         "OTLP exporter for {endpoint}: {e}; trusting the public web's roots only"
-                    );
+                    ));
                     build(Some(ClientTlsConfig::new().with_webpki_roots()))
                 })
             } else {
                 build(None)
             }
-            .map_err(|e| eprintln!("OTLP exporter for {endpoint} failed: {e}"))
+            .map_err(|e| notes.push(format!("OTLP exporter for {endpoint} failed: {e}")))
             .ok()?;
             Some(
                 opentelemetry_sdk::trace::SdkTracerProvider::builder()
@@ -298,20 +308,30 @@ pub fn init(opts: &Options) -> Guard {
             .with(fmt_layer)
             .with(otel_layer)
             .try_init();
+        log_notes(notes);
         Guard { provider }
     }
     #[cfg(not(feature = "otel"))]
     {
         if opts.otel_endpoint.is_some() {
-            eprintln!(
+            notes.push(
                 "an OTLP endpoint is set but this build has no `otel` feature; not exporting"
+                    .to_owned(),
             );
         }
         let _ = tracing_subscriber::registry()
             .with(filter)
             .with(fmt_layer)
             .try_init();
+        log_notes(notes);
         Guard {}
+    }
+}
+
+/// Log `init`'s startup warnings through the subscriber it installed.
+fn log_notes(notes: Vec<String>) {
+    for note in notes {
+        tracing::warn!("{note}");
     }
 }
 
@@ -344,12 +364,12 @@ mod tests {
         assert!(raw.contains("app info") && !raw.contains("shared"), "{raw}");
 
         for spec in ["myapp=info", "  ", ""] {
-            let out = filtered(env_filter(None, spec));
+            let out = filtered(env_filter(None, spec).0);
             assert!(out.contains("shared warn"), "{spec:?}: {out}");
             assert!(out.contains("shared error"), "{spec:?}: {out}");
             assert!(!out.contains("shared info"), "{spec:?}: {out}");
         }
-        let out = filtered(env_filter(Some("myapp=info".into()), "off"));
+        let out = filtered(env_filter(Some("myapp=info".into()), "off").0);
         assert!(
             out.contains("app info") && out.contains("shared warn"),
             "{out}"
@@ -373,12 +393,12 @@ mod tests {
             "warn,myapp[req{id=7}]=debug"
         );
         assert_eq!(with_default_level("[req]=info"), "warn,[req]=info");
-        let out = filtered(env_filter(None, "info"));
+        let out = filtered(env_filter(None, "info").0);
         assert!(
             out.contains("shared info") && out.contains("app info"),
             "{out}"
         );
-        let out = filtered(env_filter(Some("off".into()), "info"));
+        let out = filtered(env_filter(Some("off".into()), "info").0);
         assert!(out.is_empty(), "{out}");
     }
 
@@ -393,24 +413,38 @@ mod tests {
         assert_eq!(with_default_level(" off "), "off");
         assert_eq!(with_default_level(" myapp=info , "), "warn,myapp=info");
         for spec in ["myapp=info, warn", "warn ,myapp=info", "\twarn\n"] {
-            let out = filtered(env_filter(Some(spec.into()), "off"));
+            let out = filtered(env_filter(Some(spec.into()), "off").0);
             assert!(out.contains("shared warn"), "{spec:?}: {out}");
             assert!(!out.contains("shared info"), "{spec:?}: {out}");
         }
-        let out = filtered(env_filter(Some("myapp=info, off".into()), "info"));
+        let out = filtered(env_filter(Some("myapp=info, off".into()), "info").0);
         assert!(!out.contains("shared"), "{out}");
     }
 
-    /// A `RUST_LOG` with a typo gives way to the default filter as a whole.
+    /// A `RUST_LOG` directive with a typo is left out, the rest kept, and the warning
+    /// names it.
     #[test]
-    fn an_unparsable_rust_log_falls_back_to_the_default() {
+    fn an_unparsable_directive_is_left_out_and_named() {
         assert!(EnvFilter::try_new(with_default_level("myapp=inof")).is_err());
-        let out = filtered(env_filter(Some("myapp=inof".into()), "myapp=info"));
+        let (filter, warning) = env_filter(Some("info, myapp=inof".into()), "off");
+        let out = filtered(filter);
         assert!(
-            out.contains("app info") && out.contains("shared warn"),
+            out.contains("app info") && out.contains("shared info"),
             "{out}"
         );
-        assert!(!out.contains("shared info"), "{out}");
+        let warning = warning.expect("a warning");
+        assert!(
+            warning.contains("`myapp=inof`") && warning.contains("`info`"),
+            "{warning}"
+        );
+        // Nothing valid left: the bare `warn` of `with_default_level`.
+        let (filter, _) = env_filter(Some("myapp=inof".into()), "myapp=info");
+        let out = filtered(filter);
+        assert!(
+            out.contains("shared warn") && !out.contains("app info"),
+            "{out}"
+        );
+        assert_eq!(env_filter(Some("myapp=info".into()), "off").1, None);
     }
 
     /// Collects everything a layer writes.
