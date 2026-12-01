@@ -605,7 +605,13 @@ jobs:
           fi
           stack="$RUNNER_TEMP/owt-stack-templates"
           rm -rf "$stack" && git init -q "$stack"
-          git -C "$stack" fetch -q --depth 1 https://github.com/onewaytek/owt-stack "$sha"
+          # GitHub refuses a fetch now and then; three tries before the step fails.
+          for try in 1 2 3; do
+            git -C "$stack" fetch -q --depth 1 https://github.com/onewaytek/owt-stack "$sha" && break
+            [ "$try" -lt 3 ] || { echo "::error::could not fetch owt-stack at $sha"; exit 1; }
+            echo "fetching owt-stack at $sha failed (try $try); retrying"
+            sleep $((try * 5))
+          done
           git -C "$stack" checkout -q FETCH_HEAD
           if [ ! -f "$stack/scripts/template-drift.sh" ]; then
             echo "::warning::owt-stack at $sha has no template drift check (older than the scaffolding)"

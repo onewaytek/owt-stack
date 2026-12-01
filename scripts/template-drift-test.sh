@@ -2,9 +2,10 @@
 # scripts/template-drift.sh against an app assembled from templates/ the way the
 # README's "Scaffolding" says: it passes, and each kind of drift (a vendored file
 # edited or missing, a caller changed outside its `# owt:app` lines, another owt-stack
-# pin, a toolchain channel, a lint line, a dependency major) is refused. `just
-# templates` runs it; bash 4, git, awk, diff and just. Also: a bare `just` in that app
-# lists the recipes.
+# pin, a toolchain channel, a lint line, a group-level allow, a member crate outside
+# the workspace's lints, a dependency major) is refused. `just templates` runs it;
+# bash 3.2, git, awk, diff and just, with GNU or BSD (macOS) tools: no `sed -i`. Also:
+# a bare `just` in that app lists the recipes.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -53,6 +54,10 @@ TOML
     cd - >/dev/null
 }
 
+# edit <file> <sed script>: sed in place, without `sed -i` (whose syntax differs
+# between GNU and BSD).
+edit() { sed "$2" "$1" >"$1.edit" && mv "$1.edit" "$1"; }
+
 expect() {
     local want=$1 what=$2 got=pass
     bash "$here/scripts/template-drift.sh" "$here" "$work/app" "$pin" >/dev/null 2>"$work/err" || got=refuse
@@ -72,11 +77,14 @@ fresh; echo "# mine" >>"$work/app/owt.just"
 expect refuse "an edited owt.just"
 fresh; rm "$work/app/.githooks/pre-push"
 expect refuse "a missing pre-push hook"
-fresh; sed -i 's/^channel = .*/channel = "1.0.0"/' "$work/app/rust-toolchain.toml"
+fresh; edit "$work/app/rust-toolchain.toml" 's/^channel = .*/channel = "1.0.0"/'
 expect refuse "another toolchain channel"
+fresh; rm "$work/app/rust-toolchain.toml"
+expect refuse "a missing rust-toolchain.toml"
+grep -q 'problem(s)' "$work/err" || { echo "FAIL a missing rust-toolchain.toml: the check stopped before its summary"; fails=$((fails + 1)); }
 fresh; rm "$work/app/.cargo/owt-audit.toml"
 expect refuse "missing base audit ignores"
-fresh; sed -i 's/skip-unbuilt: true/skip-unbuilt: false/' "$work/app/.github/workflows/ci.yml"
+fresh; edit "$work/app/.github/workflows/ci.yml" 's/skip-unbuilt: true/skip-unbuilt: false/'
 expect refuse "a caller changed outside its owt:app lines"
 fresh; echo '      test-args: --features x' >>"$work/app/.github/workflows/ci.yml"
 expect refuse "an unmarked input added to a caller"
@@ -84,20 +92,60 @@ fresh; rm "$work/app/.github/workflows/rc-nightly.yml"
 expect pass "an optional caller left out"
 fresh; rm "$work/app/.github/workflows/ci.yml"
 expect refuse "ci.yml left out"
-fresh; sed -i "0,/@$pin/s//@fedcba9876543210fedcba9876543210fedcba98/" "$work/app/.github/workflows/pr.yml"
+fresh; awk -v pin="$pin" '!done && sub("@" pin, "@fedcba9876543210fedcba9876543210fedcba98") { done = 1 } 1' \
+    "$work/app/.github/workflows/pr.yml" >"$work/pr.yml" && mv "$work/pr.yml" "$work/app/.github/workflows/pr.yml"
 expect refuse "a caller pinned to another owt-stack commit"
-fresh; sed -i '/^unsafe_code/d' "$work/app/Cargo.toml"
+fresh; edit "$work/app/Cargo.toml" '/^unsafe_code/d'
 expect refuse "a lint line missing"
-fresh; sed -i 's/^module_name_repetitions = "allow"/module_name_repetitions = "warn"/' "$work/app/Cargo.toml"
+fresh; edit "$work/app/Cargo.toml" 's/^module_name_repetitions = "allow"/module_name_repetitions = "warn"/'
 expect refuse "a lint line changed"
-fresh; sed -i 's/^\[lints\./[workspace.lints./' "$work/app/Cargo.toml"
+fresh; edit "$work/app/Cargo.toml" 's/^\[lints\./[workspace.lints./'; printf '\n[lints]\nworkspace = true\n' >>"$work/app/Cargo.toml"
 expect pass "the lint table as [workspace.lints.*]"
-fresh; sed -i 's/^axum = { version = "0.8.4"/axum = { version = "0.7"/' "$work/app/Cargo.toml"
+fresh; edit "$work/app/Cargo.toml" 's/^\[lints\./[workspace.lints./'
+expect refuse "a root package without [lints] workspace = true beside [workspace.lints.*]"
+fresh; edit "$work/app/Cargo.toml" 's/^axum = { version = "0.8.4"/axum = { version = "0.7"/'
 expect refuse "an inline-table dependency at another major"
-fresh; sed -i 's/^version = "1.40"/version = "2"/' "$work/app/Cargo.toml"
+fresh; edit "$work/app/Cargo.toml" 's/^version = "1.40"/version = "2"/'
 expect refuse "a dotted-table dependency at another major"
 fresh; mkdir -p "$work/app/crates/x"; printf '[dependencies]\nanyhow = "2"\n' >"$work/app/crates/x/Cargo.toml"
 expect refuse "a member crate's dependency at another major"
+fresh; mv "$work/app/.github/workflows/ci.yml" "$work/app/.github/workflows/ci.yaml"
+expect pass "a caller as .yaml"
+fresh; mv "$work/app/.github/workflows/ci.yml" "$work/app/.github/workflows/ci.yaml"; echo '      test-args: x' >>"$work/app/.github/workflows/ci.yaml"
+expect refuse "a changed caller as .yaml"
+fresh; edit "$work/app/.github/workflows/pr.yml" "s/@$pin/@fedcba9876543210fedcba9876543210fedcba98/"; mv "$work/app/.github/workflows/pr.yml" "$work/app/.github/workflows/pr.yaml"
+expect refuse "a .yaml caller pinned to another owt-stack commit"
+fresh; printf 'name: x\njobs:\n  a:\n    uses: onewaytek/owt-stack/.github/workflows/chart.yml@fedcba9876543210fedcba9876543210fedcba98\n' >"$work/app/.github/workflows/own.yaml"
+expect refuse "an app's own .yaml workflow at another owt-stack commit"
+fresh; edit "$work/app/Cargo.toml" 's/^anyhow = "1.0.90"/web = { package = "axum", version = "0.7" }/'
+expect refuse "a renamed inline dependency at another major"
+fresh; printf '\n[dependencies.rt]\npackage = "tokio"\nversion = "2"\n' >>"$work/app/Cargo.toml"
+expect refuse "a renamed dotted-table dependency at another major"
+fresh; printf '\n[dependencies.rt]\npackage = "tokio"\nversion = "1.41"\n' >>"$work/app/Cargo.toml"
+expect pass "a renamed dependency at the same major"
+fresh; echo 'nursery = { level = "allow", priority = -1 }' >>"$work/app/Cargo.toml"
+expect refuse "a group-level allow (inline table)"
+fresh; echo 'all = "allow"' >>"$work/app/Cargo.toml"
+expect refuse "a group-level allow"
+fresh; mkdir -p "$work/app/crates/y"
+printf '[package]\nname = "y"\n\n[lints.rust]\nwarnings = "allow"\n' >"$work/app/crates/y/Cargo.toml"
+expect refuse "a member crate allowing a whole group"
+workspace() {
+    edit "$work/app/Cargo.toml" 's/^\[lints\./[workspace.lints./'
+    printf '\n[lints]\nworkspace = true\n\n[workspace]\nmembers = ["crates/m"]\n' >>"$work/app/Cargo.toml"
+    mkdir -p "$work/app/crates/m"; printf '[package]\nname = "m"\n' >"$work/app/crates/m/Cargo.toml"
+}
+fresh; workspace
+expect refuse "a member crate without [lints] workspace = true"
+fresh; workspace; printf '\n[lints]\nworkspace = true\n' >>"$work/app/crates/m/Cargo.toml"
+expect pass "a member crate with [lints] workspace = true"
+fresh; workspace; printf '\n[lints]\nworkspace = true\n' >>"$work/app/crates/m/Cargo.toml"
+mkdir -p "$work/app/fuzz"; printf '[package]\nname = "f"\n\n[workspace]\n' >"$work/app/fuzz/Cargo.toml"
+expect pass "a nested workspace of its own (fuzz/) left alone"
+fresh; workspace; printf '\n[lints]\nworkspace = true\n' >>"$work/app/crates/m/Cargo.toml"
+printf 'exclude = ["fuzz", "tests/sample"]\n' >>"$work/app/Cargo.toml"
+mkdir -p "$work/app/fuzz"; printf '[package]\nname = "f"\n' >"$work/app/fuzz/Cargo.toml"
+expect pass "a crate the workspace excludes left alone"
 
 # A bare `just` in an app lists the recipes: owt.just's `default`, not the first recipe
 # of the importing justfile.

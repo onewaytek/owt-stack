@@ -227,6 +227,10 @@ drift:
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
     git init -q "$tmp/owt-stack"
-    git -C "$tmp/owt-stack" fetch -q --depth 1 https://github.com/onewaytek/owt-stack "$sha"
+    for try in 1 2 3; do
+        git -C "$tmp/owt-stack" fetch -q --depth 1 https://github.com/onewaytek/owt-stack "$sha" && break
+        [ "$try" -lt 3 ] || { echo "drift: could not fetch owt-stack at $sha" >&2; exit 1; }
+        sleep $((try * 5))
+    done
     git -C "$tmp/owt-stack" checkout -q FETCH_HEAD
     bash "$tmp/owt-stack/scripts/template-drift.sh" "$tmp/owt-stack" . "$sha"

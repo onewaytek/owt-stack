@@ -250,3 +250,92 @@ async fn readyz_counts_a_busy_pool_as_ready() {
     assert_eq!(out.matches("busy").count(), 1, "{out}");
     drop(held);
 }
+
+/// A handler's panic payload (here an `expect` on a unique violation's `Debug`) reaches
+/// neither the log nor the 500's body; the ERROR line carries the request's span.
+#[tokio::test]
+async fn a_panic_logs_no_payload() {
+    use axum::response::Html;
+    use owt_web::session::Sessions;
+    use owt_web::stack::Stack;
+
+    #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+    struct Data;
+
+    fn boom() -> bool {
+        std::hint::black_box(true)
+    }
+
+    let routes = Router::new().route(
+        "/boom",
+        get(|| async {
+            // An `expect`-shaped payload: the error's `Debug`, quoting the row.
+            assert!(
+                !boom(),
+                "insert: PgDatabaseError {{ detail: \"Key (email)=({SECRET})\" }}"
+            );
+            Html("unreachable")
+        }),
+    );
+    let sessions: Sessions<Data> = Sessions::new(
+        cookie::Key::generate(),
+        "session",
+        std::time::Duration::from_secs(3600),
+        false,
+    );
+    let app = Stack::new(sessions).apply(routes);
+    let buf = Buf::default();
+    let _guard = tracing::subscriber::set_default(subscriber(&buf));
+    let res = app
+        .oneshot(Request::get("/boom").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body = String::from_utf8_lossy(&body);
+    let text = buf.text();
+    assert!(text.contains("handler panicked"), "{text}");
+    assert!(text.contains("request_id"), "{text}");
+    for leak in [SECRET, "Key (email)", "PgDatabaseError"] {
+        assert!(!text.contains(leak), "{leak} in the log: {text}");
+        assert!(!body.contains(leak), "{leak} in the body: {body}");
+    }
+}
+
+/// A cross-origin refusal logs the matched route template, or for an unmatched path the
+/// path with its opaque segments masked; never the token in the URL.
+#[tokio::test]
+async fn a_cross_origin_refusal_logs_no_token() {
+    use axum::middleware::from_fn_with_state;
+    use axum::routing::post;
+    use owt_web::csrf::CrossOrigin;
+
+    let app = Router::new()
+        .route("/login/link/{token}", post(|| async { "ok" }))
+        .layer(from_fn_with_state(CrossOrigin::new(), CrossOrigin::layer));
+    let buf = Buf::default();
+    let _guard = tracing::subscriber::set_default(subscriber(&buf));
+    for uri in [
+        "/login/link/tok-s3cr3t-0123456789",
+        "/elsewhere/tok-s3cr3t-0123456789",
+    ] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post(uri)
+                    .header("host", "app.test")
+                    .header("origin", "https://evil.test")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    }
+    let text = buf.text();
+    assert!(text.contains("route=/login/link/{token}"), "{text}");
+    assert!(text.contains("route=/elsewhere/{masked}"), "{text}");
+    assert!(!text.contains("s3cr3t"), "{text}");
+}

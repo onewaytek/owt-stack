@@ -8,17 +8,25 @@
 # - a vendored file that is missing or differs from its template, byte for byte:
 #   owt.just, .githooks/pre-push, rust-toolchain.toml (whose channel must be owt-stack's)
 #   and .cargo/owt-audit.toml;
-# - a workflow caller (.github/workflows/<name>.yml for each templates/workflows/
-#   <name>.yml; ci.yml is required, the others are checked when present) that differs
+# - a workflow caller (.github/workflows/<name>.yml, or <name>.yaml, for each
+#   templates/workflows/<name>.yml; ci.yml is required, the others are checked when
+#   present) that differs
 #   from its template once the lines ending in `# owt:app` are dropped from both and
 #   each owt-stack reusable workflow's ref is read as `@PIN`;
-# - a reference to an owt-stack reusable workflow, in any workflow file, at a commit
+# - a reference to an owt-stack reusable workflow, in any workflow file (*.yml and
+#   *.yaml), at a commit
 #   other than the pinned one (when a pinned commit is given);
 # - a line of templates/lints.toml missing from, or changed in, the app's Cargo.toml
 #   ([lints.*] or [workspace.lints.*]);
+# - a group-level allow (`all`, `pedantic`, `correctness`, `suspicious`, `style`,
+#   `complexity`, `perf`, `cargo`, `nursery`, `restriction`; rust's `warnings`) in any
+#   lint table of the app: extras allow single lints, each with why;
+# - in a workspace whose root declares [workspace.lints.*], a member crate (a manifest
+#   with [package]) without `[lints] workspace = true`, which builds with no lints;
 # - a dependency the app names directly at another major than owt-stack's
 #   [workspace.dependencies] (0.x counts the minor as the major), in any Cargo.toml of
-#   the app outside target/.
+#   the app outside target/; a renamed dependency (`package = "..."`) counts as the
+#   package it names.
 #
 # rust-ci.yml's `template-drift` step and owt.just's `drift` recipe run it from
 # owt-stack at the commit the app's Cargo.lock pins. Bash 3.2 (macOS's), git, awk, diff
@@ -47,7 +55,7 @@ rust-toolchain.toml rust-toolchain.toml
 owt-audit.toml .cargo/owt-audit.toml
 EOF
 
-channel() { sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$1" 2>/dev/null | head -1; }
+channel() { [ -f "$1" ] || return 0; sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$1" | head -1; }
 want=$(channel "$stack/rust-toolchain.toml")
 got=$(channel "$app/rust-toolchain.toml")
 if [ -n "$want" ] && [ "$got" != "$want" ]; then
@@ -62,12 +70,13 @@ normalize() {
 for template in "$t"/workflows/*.yml; do
     name=$(basename "$template")
     copy=$app/.github/workflows/$name
+    [ -f "$copy" ] || [ ! -f "${copy%.yml}.yaml" ] || { copy=${copy%.yml}.yaml; name=${name%.yml}.yaml; }
     if [ ! -f "$copy" ]; then
         [ "$name" != ci.yml ] || problem ".github/workflows/ci.yml is missing (copy owt-stack's templates/workflows/ci.yml)"
         continue
     fi
     if ! diff -q <(normalize "$template") <(normalize "$copy") >/dev/null; then
-        problem ".github/workflows/$name differs from owt-stack's templates/workflows/$name (lines ending in '# owt:app' aside):"
+        problem ".github/workflows/$name differs from owt-stack's templates/workflows/$(basename "$template") (lines ending in '# owt:app' aside):"
         diff -u <(normalize "$template") <(normalize "$copy") | sed -n '3,40p' >&2 || true
     fi
 done
@@ -75,7 +84,7 @@ if [ -n "$pin" ] && [ -d "$app/.github/workflows" ]; then
     while IFS= read -r hit; do
         problem "${hit%%:*} calls owt-stack at another commit than Cargo.lock's $pin: ${hit#*:}"
     done < <(grep -HoE 'onewaytek/owt-stack/\.github/workflows/[A-Za-z0-9_.-]+@[^[:space:]]+' \
-        "$app"/.github/workflows/*.yml 2>/dev/null | grep -v "@$pin\$" | sed "s#^$app/##" || true)
+        "$app"/.github/workflows/*.yml "$app"/.github/workflows/*.yaml 2>/dev/null | grep -v "@$pin\$" | sed "s#^$app/##" || true)
 fi
 
 # The lint table: `key = value` lines per section, whitespace collapsed.
@@ -90,6 +99,7 @@ lints() {
         }
     ' "$1"
 }
+manifests=$(find "$app" -name Cargo.toml -not -path '*/target/*' -not -path '*/node_modules/*' -not -path '*/.git/*' | sort)
 if [ -f "$app/Cargo.toml" ]; then
     have=$(lints "$app/Cargo.toml")
     while IFS= read -r line; do
@@ -97,7 +107,45 @@ if [ -f "$app/Cargo.toml" ]; then
     done < <(lints "$t/lints.toml")
 fi
 
-# Dependency majors: name and requirement of each direct dependency with a version.
+# Group-level allows, in every manifest's lint tables.
+groups='all|pedantic|correctness|suspicious|style|complexity|perf|cargo|nursery|restriction|warnings'
+while IFS= read -r manifest; do
+    while IFS= read -r line; do
+        problem "${manifest#"$app"/} allows a whole lint group: ${line#* } (allow single lints, each with why)"
+    done < <(lints "$manifest" | grep -E "^\[lints\.[a-z]+\] ($groups) = (\"allow\"|\{.*level = \"allow\")" || true)
+done <<<"$manifests"
+
+# Member crates inherit the workspace's lints only with `[lints] workspace = true`.
+if [ -f "$app/Cargo.toml" ] && grep -qE '^[[:space:]]*\[[[:space:]]*workspace\.lints\.' "$app/Cargo.toml"; then
+    # The root's [workspace] `exclude` entries, one per line.
+    excluded=$(awk '
+        /^[[:space:]]*\[/ { s = $0; gsub(/[[:space:]]/, "", s); ws = (s == "[workspace]"); next }
+        ws && /^[[:space:]]*exclude[[:space:]]*=/ { on = 1 }
+        on { l = $0; while (match(l, /"[^"]*"/)) { print substr(l, RSTART + 1, RLENGTH - 2); l = substr(l, RSTART + RLENGTH) } }
+        on && /\]/ { on = 0 }
+    ' "$app/Cargo.toml")
+    while IFS= read -r manifest; do
+        # Not a member: a manifest of its own workspace, or under an `exclude` entry.
+        if [ "$manifest" != "$app/Cargo.toml" ] && grep -qE '^[[:space:]]*\[[[:space:]]*workspace[[:space:]]*\]' "$manifest"; then
+            continue
+        fi
+        rel=${manifest#"$app"/}
+        skip=
+        while IFS= read -r dir; do
+            [ -n "$dir" ] && case "$rel" in "${dir%/}"/*) skip=1 ;; esac
+        done <<<"$excluded"
+        [ -z "$skip" ] || continue
+        awk '
+            /^[[:space:]]*\[/ { s = $0; gsub(/[[:space:]]/, "", s); sec = s; if (s == "[package]") pkg = 1; next }
+            sec == "[lints]" && /^[[:space:]]*workspace[[:space:]]*=[[:space:]]*true/ { ok = 1 }
+            sec == "" && /^[[:space:]]*lints\.workspace[[:space:]]*=[[:space:]]*true/ { ok = 1 }
+            END { exit (pkg && !ok) ? 1 : 0 }
+        ' "$manifest" || problem "${manifest#"$app"/} lacks '[lints] workspace = true': the crate builds without the workspace's lints"
+    done <<<"$manifests"
+fi
+
+# Dependency majors: package and requirement of each direct dependency with a version
+# (a renamed one, `package = "..."`, under the package it names).
 deps() {
     awk '
         function major(v,   n) {
@@ -105,25 +153,29 @@ deps() {
             n = split(v, p, ".")
             return (p[1] == "0" && n > 1) ? "0." p[2] : p[1]
         }
+        function quoted(s, key) {
+            if (!match(s, key "[[:space:]]*=[[:space:]]*\"[^\"]+\"")) return ""
+            s = substr(s, RSTART, RLENGTH); sub(/^[^"]*"/, "", s); sub(/"$/, "", s); return s
+        }
+        function flush() { if (table != "" && tver != "") print (tpkg != "" ? tpkg : table), major(tver); table = ""; tver = ""; tpkg = "" }
         /^[[:space:]]*\[/ {
+            flush()
             s = $0; gsub(/[[:space:]]/, "", s)
             on = (s ~ /dependencies\]$/)
-            table = ""
             if (s ~ /dependencies\.[A-Za-z0-9_-]+\]$/) { table = s; sub(/.*dependencies\./, "", table); sub(/\]$/, "", table) }
             next
         }
-        table != "" && /^[[:space:]]*version[[:space:]]*=/ {
-            if (match($0, /"[^"]+"/)) print table, major(substr($0, RSTART + 1, RLENGTH - 2))
-            next
-        }
+        table != "" && /^[[:space:]]*version[[:space:]]*=/ { tver = quoted($0, "version"); next }
+        table != "" && /^[[:space:]]*package[[:space:]]*=/ { tpkg = quoted($0, "package"); next }
         on && /^[[:space:]]*[A-Za-z0-9_-]+[[:space:]]*=/ {
             name = $0; sub(/^[[:space:]]*/, "", name); sub(/[[:space:]]*=.*/, "", name)
             rest = $0; sub(/^[^=]*=[[:space:]]*/, "", rest)
             if (rest ~ /^"/) { v = rest; gsub(/"/, "", v); sub(/[[:space:]].*/, "", v); print name, major(v) }
-            else if (match(rest, /version[[:space:]]*=[[:space:]]*"[^"]+"/)) {
-                v = substr(rest, RSTART, RLENGTH); sub(/^[^"]*"/, "", v); sub(/"$/, "", v); print name, major(v)
+            else if ((v = quoted(rest, "version")) != "") {
+                pkg = quoted(rest, "package"); print (pkg != "" ? pkg : name), major(v)
             }
         }
+        END { flush() }
     ' "$1"
 }
 shared=$(deps "$stack/Cargo.toml")
@@ -132,7 +184,7 @@ while IFS= read -r manifest; do
         problem "${manifest#"$app"/} names $name at $major, owt-stack's major is $want"
     done < <(deps "$manifest" | awk 'NR == FNR { want[$1] = $2; next } ($1 in want) && $2 != want[$1] { print $1, $2, want[$1] }' \
         <(printf '%s\n' "$shared") -)
-done < <(find "$app" -name Cargo.toml -not -path '*/target/*' -not -path '*/node_modules/*' -not -path '*/.git/*' | sort)
+done <<<"$manifests"
 
 if [ "$problems" -gt 0 ]; then
     echo "drift: $problems problem(s) against owt-stack${pin:+ at $pin}; vendor the release's templates/ (the README's \"Scaffolding\")" >&2

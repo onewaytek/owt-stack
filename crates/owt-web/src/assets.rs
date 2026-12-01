@@ -305,7 +305,7 @@ impl Assets {
     }
 
     /// The directory as a router, paths relative to it, each response under
-    /// [`cache_policy`](Self::cache_policy). A dotfile or dot-directory is a 404.
+    /// [`cache_policy`](Self::cache_policy) and marked [`Quiet`](crate::trace::Quiet). A dotfile or dot-directory is a 404.
     /// Nest it at the prefix, or use [`mount`](Self::mount).
     pub fn service<S>(&self) -> Router<S>
     where
@@ -316,6 +316,7 @@ impl Assets {
             .layer(from_fn_with_state(self.clone(), serve_stylesheet))
             .layer(axum::middleware::from_fn(refuse_dotfiles))
             .layer(from_fn_with_state(self.clone(), Self::cache_policy))
+            .layer(axum::middleware::map_response(crate::trace::quiet))
     }
 
     /// `router` with the directory served under the prefix (given with or without its

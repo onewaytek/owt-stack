@@ -10,7 +10,7 @@
 //! 3. the [`Limits`] timeout and body cap, so a timed-out request is a 503 the
 //!    layers outside see;
 //! 4. the panic catcher, which turns a panic in a handler or the account loader into
-//!    a marked 500 (logged at ERROR, scrubbed), so the connection gets an answer and
+//!    a marked 500 (logged at ERROR without its payload), so the connection gets an answer and
 //!    the layers outside see the 500;
 //! 5. the metrics timer ([`Stack::timer`]), outside the limits and the panic catcher
 //!    so it records the 503 and the 500;
@@ -197,6 +197,11 @@ impl<T: SessionData> Stack<T> {
         if let Some(wrap) = self.accounts {
             pages = wrap(pages);
         }
+        // Inside `Limits`, whose body cap it reads up to.
+        pages = pages.layer(from_fn_with_state(
+            self.limits.body_bytes,
+            crate::nul::refuse,
+        ));
         pages = self.limits.apply(pages);
         pages = pages.layer(CatchPanicLayer::custom(panicked));
         if let Some(wrap) = self.timer {
@@ -231,21 +236,12 @@ impl<T: SessionData> Stack<T> {
     }
 }
 
-/// A panic's payload, as text: the `&str` or `String` that `panic!` and `unwrap` carry.
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-struct Panic(String);
-
 /// The answer to a request whose handler panicked: a marked 500, which the error pages
-/// draw like any other, and an ERROR line through [`Error::Internal`] (scrubbed, as a
-/// payload often carries an `unwrap`ped error's `Debug`).
-fn panicked(payload: Box<dyn Any + Send + 'static>) -> Response {
-    let text = match payload.downcast::<String>() {
-        Ok(text) => *text,
-        Err(payload) => payload
-            .downcast_ref::<&str>()
-            .map_or("a payload that is not text", |s| *s)
-            .to_owned(),
-    };
-    Error::Internal(anyhow::Error::new(Panic(text)).context("handler panicked")).into_response()
+/// draw like any other, and one ERROR line through [`Error::Internal`] inside the
+/// request's span (so it carries the request id). The payload is dropped unread: an
+/// `expect` message or an `unwrap`ped error's `Debug` (a constraint's `Key (email)=(…)`)
+/// can carry data that `logging::scrub` does not recognise. The panic's location is
+/// the panic hook's to log (`logging::init` installs one under JSON output).
+fn panicked(_payload: Box<dyn Any + Send + 'static>) -> Response {
+    Error::Internal(anyhow::anyhow!("handler panicked; payload not logged")).into_response()
 }

@@ -26,6 +26,17 @@
 //! first test's schema holds it, other schemas miss its types, and dropping that
 //! schema removes it.
 //!
+//! [`TestSchema::create_owned`] (or [`TestSchema::create`] with `OWT_TEST_OWNER=1`
+//! in the environment) makes the schema's owner a role of its own, named as the
+//! schema, that is neither a superuser nor `BYPASSRLS`, and its pool works as that
+//! role (`SET ROLE` at connect), as a deployment's migrations run as the schema's
+//! owner. Row-level security then applies to the migrations and the tests as it does
+//! in production: a superuser skips every policy, `FORCE ROW LEVEL SECURITY`
+//! included, so a migration that reads a forced table sees every row under a
+//! superuser and none, or only its policy's, as the owner. The role can create in its
+//! schema only: a migration that needs a superuser (an untrusted extension, a role)
+//! fails, as it would for a deployment's owner. The role is dropped with the schema.
+//!
 //! [`TestSchema::close`] drops the schema; dropping the value does the same from a
 //! thread of its own. Both end the pool's server sessions (found by
 //! `application_name`) before `DROP SCHEMA`, under a `lock_timeout` and an overall
@@ -157,6 +168,24 @@ async fn drop_schema(conn: &mut PgConnection, name: &str) -> Result<(), sqlx::Er
     )))
     .execute(&mut *conn)
     .await?;
+    // The owner role of `create_owned`, when there is one: what it still owns or holds
+    // in this database goes first. A failure leaves a role that owns nothing.
+    let owned: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)")
+            .bind(name)
+            .fetch_one(&mut *conn)
+            .await?;
+    if owned {
+        for sql in [format!("DROP OWNED BY {name}"), format!("DROP ROLE {name}")] {
+            if let Err(e) = sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&mut *conn)
+                .await
+            {
+                eprintln!("owt-test: role {name} not dropped: {e}");
+                break;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -213,9 +242,30 @@ impl TestSchema {
     /// sweeping the schemas this checkout leaked. `None` when `DATABASE_URL` is
     /// unset, so a test can skip as the rest of the suite does.
     ///
+    /// With `OWT_TEST_OWNER=1` in the environment it is
+    /// [`create_owned`](Self::create_owned), so a suite moves to a non-superuser owner
+    /// without a code change.
+    ///
     /// # Panics
     /// When `DATABASE_URL` is not a Postgres URL or the server refuses the schema.
     pub async fn create(manifest_dir: &str) -> Option<Self> {
+        let owned = std::env::var("OWT_TEST_OWNER").is_ok_and(|v| v == "1");
+        Self::create_with(manifest_dir, owned).await
+    }
+
+    /// [`create`](Self::create), with the schema owned by a role of its own that is
+    /// not a superuser, and the pool working as that role (see the
+    /// [module documentation](self)), so row-level security applies to migrations
+    /// and tests as it does to a deployment's owner. `DATABASE_URL`'s role needs
+    /// `CREATEROLE` (a superuser has it).
+    ///
+    /// # Panics
+    /// As [`create`](Self::create), or when the server refuses the role.
+    pub async fn create_owned(manifest_dir: &str) -> Option<Self> {
+        Self::create_with(manifest_dir, true).await
+    }
+
+    async fn create_with(manifest_dir: &str, owned: bool) -> Option<Self> {
         let url = std::env::var("DATABASE_URL")
             .ok()
             .filter(|u| !u.is_empty())?;
@@ -230,24 +280,41 @@ impl TestSchema {
             process_nonce(),
             sequence,
         );
-        // The pool connects before the schema exists, so a failure here leaks nothing.
-        let pool = PgPoolOptions::new()
-            .max_connections(5)
-            .connect_with(
-                admin
-                    .clone()
-                    .application_name(&name)
-                    .options([("search_path", format!("{name},public"))]),
-            )
-            .await
-            .expect("DATABASE_URL connects");
         let mut conn = control(&admin).await.expect("DATABASE_URL connects");
         sweep(&mut conn, &tag, &name).await;
-        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {name}")))
-            .execute(&mut conn)
-            .await
-            .expect("the server creates the test schema");
+        let mut options = admin
+            .clone()
+            .application_name(&name)
+            .options([("search_path", format!("{name},public"))]);
+        if owned {
+            // A role named as the schema, made before it so the schema is created
+            // owned; the session user (`DATABASE_URL`'s) is granted it to `SET ROLE`.
+            for sql in [
+                format!(
+                    "CREATE ROLE {name} NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB"
+                ),
+                format!("GRANT {name} TO CURRENT_USER"),
+                format!("CREATE SCHEMA {name} AUTHORIZATION {name}"),
+            ] {
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .execute(&mut conn)
+                    .await
+                    .expect("the server creates the test schema's owner and schema");
+            }
+            options = options.options([("role", name.as_str())]);
+        } else {
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {name}")))
+                .execute(&mut conn)
+                .await
+                .expect("the server creates the test schema");
+        }
         let _ = conn.close().await;
+        // A failure to connect leaves the schema to the next sweep of this checkout.
+        let pool = PgPoolOptions::new()
+            .max_connections(5)
+            .connect_with(options)
+            .await
+            .expect("DATABASE_URL connects");
         Some(Self {
             pool,
             name,
@@ -442,6 +509,64 @@ mod tests {
         drop(db);
         other.close().await;
         assert_eq!(schema_count(&admin, &name).await, 0);
+    }
+
+    /// The owner is no superuser: a forced table without a policy shows it no rows,
+    /// where the superuser of `create` sees them all. Its role goes with the schema.
+    #[tokio::test]
+    async fn an_owned_schema_meets_forced_row_level_security() {
+        let read = |pool: PgPool| async move {
+            for sql in [
+                "CREATE TABLE t (x int)",
+                "INSERT INTO t VALUES (1)",
+                "ALTER TABLE t ENABLE ROW LEVEL SECURITY",
+                "ALTER TABLE t FORCE ROW LEVEL SECURITY",
+            ] {
+                sqlx::query(sql).execute(&pool).await.unwrap();
+            }
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM t")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        let Some(owned) = TestSchema::create_owned(env!("CARGO_MANIFEST_DIR")).await else {
+            return;
+        };
+        let (name, admin) = (owned.name().to_owned(), owned.admin.clone());
+        let (user, schema_owner): (String, String) = sqlx::query_as(
+            "SELECT current_user::text, nspowner::regrole::text FROM pg_namespace WHERE nspname = $1",
+        )
+        .bind(&name)
+        .fetch_one(owned.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            (user.as_str(), schema_owner.as_str()),
+            (name.as_str(), name.as_str())
+        );
+        assert_eq!(
+            read(owned.pool().clone()).await,
+            0,
+            "the owner meets the policy"
+        );
+        owned.close().await;
+        let mut conn = PgConnection::connect_with(&admin).await.unwrap();
+        let roles: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_roles WHERE rolname = $1")
+            .bind(&name)
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(roles, 0, "the role is dropped with the schema");
+        let Some(superuser) = TestSchema::create_with(env!("CARGO_MANIFEST_DIR"), false).await
+        else {
+            return;
+        };
+        assert_eq!(
+            read(superuser.pool().clone()).await,
+            1,
+            "a superuser skips it"
+        );
+        superuser.close().await;
     }
 
     #[test]

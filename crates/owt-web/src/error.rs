@@ -49,7 +49,9 @@ pub enum Error {
     /// a fault in the app's code.
     #[error("{0}")]
     Unavailable(Cow<'static, str>),
-    /// A database error; `RowNotFound` maps to 404, anything else to 500.
+    /// A database error; `RowNotFound` maps to 404, Postgres refusing a NUL character
+    /// (SQLSTATE `22021` for the byte `0x00`, `22P05` for `\u0000`) to 400 (see
+    /// [`crate::nul`]), anything else to 500.
     #[error(transparent)]
     Db(#[from] sqlx::Error),
     /// 500.
@@ -95,6 +97,7 @@ impl Error {
     pub fn status(&self) -> StatusCode {
         match self {
             Self::NotFound | Self::Db(sqlx::Error::RowNotFound) => StatusCode::NOT_FOUND,
+            Self::Db(e) if refused_nul(e) => StatusCode::BAD_REQUEST,
             Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             Self::Forbidden(_) => StatusCode::FORBIDDEN,
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
@@ -103,6 +106,24 @@ impl Error {
             Self::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::Db(_) | Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
+    }
+}
+
+/// Whether Postgres refused text for a NUL character: `22021` naming the byte `0x00`
+/// (a `text` value) or `22P05` whose detail names `\u0000` (`jsonb`). Either code
+/// with another cause (bytes that are not UTF-8 in a conversion the app's SQL makes, a
+/// character the server's encoding lacks) is the app's fault and stays a 500.
+fn refused_nul(e: &sqlx::Error) -> bool {
+    let Some(db) = e.as_database_error() else {
+        return false;
+    };
+    match db.code().as_deref() {
+        Some("22021") => db.message().contains("0x00"),
+        Some("22P05") => db
+            .try_downcast_ref::<sqlx::postgres::PgDatabaseError>()
+            .and_then(sqlx::postgres::PgDatabaseError::detail)
+            .is_some_and(|d| d.contains("\\u0000")),
+        _ => false,
     }
 }
 
@@ -125,6 +146,10 @@ impl IntoResponse for Error {
         let status = self.status();
         match self {
             Self::NotFound | Self::Db(sqlx::Error::RowNotFound) => marked(status, "Not found"),
+            Self::Db(e) if refused_nul(&e) => {
+                tracing::warn!(error = %scrub(&e), "database refused a NUL character");
+                (status, plain(crate::nul::MESSAGE)).into_response()
+            }
             Self::Unauthorized(m)
             | Self::Forbidden(m)
             | Self::BadRequest(m)

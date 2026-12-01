@@ -109,11 +109,11 @@ parameters:
     description: The log filter (info, or info,myapp=debug); never empty.
     value: info
   # How long a session lasts without activity, read by `Sessions::from_env`: 30m is
-  # owt-web's default. A public or low-risk app sets days (14d) or `off` in params.env;
-  # a staff or health-data app keeps 30m or less. A builder call in the app's code
-  # (`idle_timeout`, `without_idle_timeout`) wins over it.
+  # owt-web's default. A public or low-risk app sets days (at most 7d) in params.env;
+  # a staff or health-data app keeps 30m or less. `off` and over 7d fail at startup.
+  # A builder call in the app's code (`idle_timeout`) wins over it.
   - name: SESSION_IDLE_TIMEOUT
-    description: The session idle timeout (90s, 30m, 8h, 14d) or off.
+    description: The session idle timeout (90s, 30m, 8h, 7d), at most 7d.
     value: 30m
   - name: METRICS_NAMESPACE
     description: The namespace whose Prometheus scrapes the metrics port.

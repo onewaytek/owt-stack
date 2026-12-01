@@ -14,8 +14,10 @@ name: Promote to rc
 #   # rc, and rc released when its code moved since its newest rc tag. PR promotions
 #   # and the candidate flow then pass `dispatch-release: false`, so rc is released
 #   # (and its image built) at most nightly, or when the coordinator dispatches it.
+#   # Its group is its own: in promote-rc a PR's promotion could cancel it while it
+#   # waited (one pending job per group), and nothing would run it again.
 #   nightly:
-#     concurrency: {group: promote-rc, cancel-in-progress: false}
+#     concurrency: {group: rc-nightly, cancel-in-progress: false}
 #     permissions: {contents: write, actions: write, pull-requests: write}
 #     uses: onewaytek/owt-stack/.github/workflows/promote-rc.yml@<commit>  # vX.Y.Z
 #     with: {source: main, force-release: "${{ inputs.force || false }}"}
@@ -50,10 +52,14 @@ name: Promote to rc
 # the whole tree, so it is looser than "main brought code": `-X theirs` can move rc's
 # tree toward main where an in-flight feature edits the same lines, and an app whose
 # release commits `chore(release)` files back to main (`version-files`, `changelog`)
-# gets a changed tree from every sync. Such a dispatch is harmless: semantic-release
-# finds nothing releasable (`chore`), publishes nothing and builds no image, and costs
-# one run of the release workflow. The rule applies to this direct path only; with
-# `candidate: true`, publish-rc.yml dispatches on every publish.
+# gets a changed tree from every sync. Each rule here also needs a releasable commit
+# since rc's newest tag (the tag the next paragraph names): a subject typed feat, fix,
+# perf or revert (or `Revert "…"`), any type with `!`, or a BREAKING CHANGE footer,
+# the commits semantic-release's conventionalcommits analyzer releases. Without one
+# (only chore(release), docs, ci, test, …) a release run would publish nothing, so
+# none is dispatched, and no full CI run is spent on it. With no release tag at all
+# the gate is open. The rules apply to this direct path only; with `candidate: true`,
+# publish-rc.yml dispatches on every publish.
 #
 # The sync also dispatches the release when rc's head carries code no rc release
 # has: its tree differs from the tree of the newest rc prerelease tag it contains.
@@ -139,16 +145,17 @@ on:
         description: >-
           Start the app's release workflow on rc when the merge changed rc's tree (not
           when it only joined histories that already held the same code), and, on a
-          sync from main, when rc's tree differs from its newest rc tag's. Unlike
+          sync from main, when rc's tree differs from its newest rc tag's; either only
+          with a releasable commit since that tag (see the header). Unlike
           publish-rc.yml's input of the name, which dispatches whenever it runs.
         type: boolean
         default: true
       force-release:
         description: >-
           With dispatch-release, start the app's release workflow on rc even when
-          neither rule above holds: a manual rc cut (templates/workflows/rc-nightly.yml's
-          dispatch with `force`). semantic-release still releases only commits it finds
-          releasable since rc's last tag.
+          neither rule above holds, and even with no releasable commit since rc's newest
+          tag: a manual rc cut (templates/workflows/rc-nightly.yml's dispatch with
+          `force`). semantic-release still releases only commits it finds releasable.
         type: boolean
         default: false
       release-workflow:
@@ -237,19 +244,42 @@ jobs:
           if [ -n "$PR" ]; then msg="chore(rc): merge #${PR} (${SRC}) into rc"; else msg="chore(rc): merge ${SRC} into rc"; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # On a sync: whether HEAD carries code no rc release has (see the header),
-          # read by "Release rc". The newest rc tag by version that HEAD contains, or,
-          # with no rc tag, the newest stable one.
-          unreleased() {
+          # The newest rc tag by version that HEAD contains, or, with no rc tag, the
+          # newest stable one; empty with no release tag at all.
+          last_tag() {
             git fetch -q --no-tags origin '+refs/tags/v*:refs/tags/v*'
             local tag
             tag=$(git tag --merged HEAD --list 'v*-rc.*' --sort=-v:refname | sed -n 1p)
             if [ -z "$tag" ]; then
               tag=$(git tag --merged HEAD --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed -n 1p || true)
             fi
-            if [ -n "$tag" ] && [ "$(git rev-parse 'HEAD^{tree}')" != "$(git rev-parse "${tag}^{tree}")" ]; then
-              echo "rc's tree differs from ${tag}'s: releasing rc"
+            echo "$tag"
+          }
+          # Whether rc is worth a release run (see the header), read by "Release rc":
+          # on a sync, `unreleased` when HEAD carries code no rc release has; always,
+          # `releasable` when a commit since the last tag is one semantic-release
+          # releases (feat, fix, perf, revert, a `!` or a BREAKING CHANGE footer). The
+          # patterns are as loose as its parser's (any case and an indent or `*` before
+          # the footer, `Revert ...` subjects), so the gate never skips what it releases.
+          # Both are captured before grep, so its early exit can't fail a pipe.
+          assess() {
+            local tag subjects bodies
+            tag=$(last_tag)
+            if [ -z "$tag" ]; then
+              echo "releasable=true" >> "$GITHUB_OUTPUT"
+              return 0
+            fi
+            if [ "$SRC" = main ] && [ "$(git rev-parse 'HEAD^{tree}')" != "$(git rev-parse "${tag}^{tree}")" ]; then
+              echo "rc's tree differs from ${tag}'s"
               echo "unreleased=true" >> "$GITHUB_OUTPUT"
+            fi
+            subjects=$(git log --format=%s "${tag}..HEAD")
+            bodies=$(git log --format=%b "${tag}..HEAD")
+            if grep -qE '^((feat|fix|perf|revert)(\(.*\))?!?|[A-Za-z0-9_]*(\(.*\))?!): |^[Rr]evert[[:space:]]' <<<"$subjects" \
+              || grep -qiE '^[[:space:]*|]*BREAKING[ -]CHANGE[:[:space:]]' <<<"$bodies"; then
+              echo "releasable=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "nothing releasable since ${tag} (only chore, docs, ci, ...): no release run"
             fi
           }
           for attempt in 1 2 3 4 5; do
@@ -271,7 +301,7 @@ jobs:
             fi
             if [ "$(git rev-parse HEAD)" = "$before" ]; then
               echo "changed=false" >> "$GITHUB_OUTPUT"
-              [ "$SRC" = main ] && unreleased
+              assess
               echo "rc already contains ${SRC}"
               exit 0
             fi
@@ -287,7 +317,7 @@ jobs:
               content=false
               [ "$(git rev-parse 'HEAD^{tree}')" != "$(git rev-parse "${before}^{tree}")" ] && content=true
               printf 'changed=true\ncontent=%s\nsha=%s\nbase=%s\n' "$content" "$(git rev-parse HEAD)" "$base" >> "$GITHUB_OUTPUT"
-              [ "$SRC" = main ] && unreleased
+              assess
               exit 0
             fi
             echo "push raced another writer (attempt ${attempt}); retrying"
@@ -298,8 +328,9 @@ jobs:
       - name: Release rc
         if: >-
           ${{ inputs.dispatch-release && !inputs.candidate && steps.merge.outcome == 'success'
+          && (inputs.force-release || (steps.merge.outputs.releasable == 'true'
           && ((steps.merge.outputs.changed == 'true' && steps.merge.outputs.content == 'true')
-          || steps.merge.outputs.unreleased == 'true' || inputs.force-release) }}
+          || steps.merge.outputs.unreleased == 'true'))) }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           WORKFLOW: ${{ inputs.release-workflow }}
