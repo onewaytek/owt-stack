@@ -2,7 +2,8 @@
 # run, or deleting on a dispatch with `delete`). Vendored from owt-stack's
 # templates/workflows/housekeeping.yml (see ci.yml's header for the drift rules); give
 # both crons minutes of the app's own, keeping the six-hourly one's `*/6` and the
-# weekly one's `* * 1`, which the jobs below tell them apart by.
+# weekly one's `* * 1`, which the jobs below tell them apart by
+# (the README's "Cron slots").
 name: Housekeeping
 
 on:

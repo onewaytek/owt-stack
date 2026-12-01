@@ -2,7 +2,8 @@
 # dispatch), and rc prereleases when rc-nightly.yml (or `gh workflow run release.yml
 # --ref rc`) dispatches this workflow on rc; each release builds its image. Nothing
 # releases on a push. Vendored from owt-stack's templates/workflows/release.yml (see
-# ci.yml's header for the drift rules); give the cron a minute of the app's own.
+# ci.yml's header for the drift rules); give the cron a minute of the app's own
+# (the README's "Cron slots").
 name: Release
 
 on:

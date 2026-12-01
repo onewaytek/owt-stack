@@ -11,7 +11,7 @@ name: Promote to rc
 #     with: {source: "${{ github.event.pull_request.head.ref }}", pr: "${{ github.event.pull_request.number }}"}
 #
 #   # rc-nightly.yml, once a night and on a dispatch (templates/workflows/): main into
-#   # rc, and rc released when its code moved since its newest rc tag. PR promotions
+#   # rc, and rc released when its code moved since its last release tag. PR promotions
 #   # and the candidate flow then pass `dispatch-release: false`, so rc is released
 #   # (and its image built) at most nightly, or when the coordinator dispatches it.
 #   # Its group is its own: in promote-rc a PR's promotion could cancel it while it
@@ -62,15 +62,16 @@ name: Promote to rc
 # publish-rc.yml dispatches on every publish.
 #
 # The sync also dispatches the release when rc's head carries code no rc release
-# has: its tree differs from the tree of the newest rc prerelease tag it contains.
+# has: its tree differs from the tree of the highest release tag it contains, rc or
+# stable (a stable release merged into rc counts, as semantic-release counts it).
 # That is rc left unreleased by a release run that failed, or that was behind rc
 # when it ran (semantic-release refuses to release from a commit behind its branch;
 # release.yml then dispatches a fresh run, but a run that failed outright does not).
 # The test runs on every sync, even one that finds rc already containing main, so
 # each stable release also settles rc. An rc that has no rc tag yet (a channel just
 # started, whose promotions release nothing themselves under the nightly flow) is
-# compared with the newest stable tag it contains instead, so its first prerelease
-# is cut too. With no release tag at all it dispatches nothing beyond the tree rule
+# so compared with the newest stable tag it contains, so its first prerelease is cut
+# too. With no release tag at all it dispatches nothing beyond the tree rule
 # above.
 #
 # A branch's own checks don't check rc: two branches built beside each other can each
@@ -145,7 +146,7 @@ on:
         description: >-
           Start the app's release workflow on rc when the merge changed rc's tree (not
           when it only joined histories that already held the same code), and, on a
-          sync from main, when rc's tree differs from its newest rc tag's; either only
+          sync from main, when rc's tree differs from its last release tag's; either only
           with a releasable commit since that tag (see the header). Unlike
           publish-rc.yml's input of the name, which dispatches whenever it runs.
         type: boolean
@@ -244,16 +245,13 @@ jobs:
           if [ -n "$PR" ]; then msg="chore(rc): merge #${PR} (${SRC}) into rc"; else msg="chore(rc): merge ${SRC} into rc"; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # The newest rc tag by version that HEAD contains, or, with no rc tag, the
-          # newest stable one; empty with no release tag at all.
+          # The highest release tag by version that HEAD contains, rc or stable (a stable
+          # vX.Y.Z above its own rc tags, as semantic-release orders them, which measures
+          # from the same tag); empty with no release tag at all.
           last_tag() {
             git fetch -q --no-tags origin '+refs/tags/v*:refs/tags/v*'
-            local tag
-            tag=$(git tag --merged HEAD --list 'v*-rc.*' --sort=-v:refname | sed -n 1p)
-            if [ -z "$tag" ]; then
-              tag=$(git tag --merged HEAD --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed -n 1p || true)
-            fi
-            echo "$tag"
+            git -c versionsort.suffix=-rc. tag --merged HEAD --list 'v*' --sort=-v:refname \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' | sed -n 1p || true
           }
           # Whether rc is worth a release run (see the header), read by "Release rc":
           # on a sync, `unreleased` when HEAD carries code no rc release has; always,
