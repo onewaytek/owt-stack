@@ -200,7 +200,7 @@ impl CrossOrigin {
                 tracing::warn!(
                     reason = refusal.reason(),
                     method = %req.method(),
-                    path = req.uri().path(),
+                    route = %logged_route(&req),
                     "refused a cross-origin request"
                 );
                 (
@@ -211,6 +211,32 @@ impl CrossOrigin {
             }
         }
     }
+}
+
+/// What a refusal logs for the request's target: the matched route template
+/// ([`MatchedPath`](axum::extract::MatchedPath), e.g. `/login/link/{token}`), or, for a
+/// path no route matched, the path with each opaque segment replaced by `{masked}`, so
+/// a token, an id or an address in the URL never reaches the log.
+fn logged_route(req: &Request) -> String {
+    match req.extensions().get::<axum::extract::MatchedPath>() {
+        Some(m) => m.as_str().to_owned(),
+        None => masked_path(req.uri().path()),
+    }
+}
+
+/// `path` with every opaque segment masked: one of 16 bytes or more, one of 8 or more
+/// with a digit, or one carrying `@` or a percent escape. Short words (`/admin/users`)
+/// stay readable.
+fn masked_path(path: &str) -> String {
+    path.split('/')
+        .map(|seg| {
+            let opaque = seg.len() >= 16
+                || (seg.len() >= 8 && seg.bytes().any(|b| b.is_ascii_digit()))
+                || seg.contains(['@', '%']);
+            if opaque { "{masked}" } else { seg }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
@@ -255,6 +281,18 @@ mod tests {
             h.insert(*k, HeaderValue::from_static(v));
         }
         h
+    }
+
+    #[test]
+    fn masked_path_hides_opaque_segments() {
+        assert_eq!(masked_path("/admin/users"), "/admin/users");
+        assert_eq!(masked_path("/items/42/edit"), "/items/42/edit");
+        assert_eq!(
+            masked_path("/login/link/AbCdEfGhIjKlMnOpQr"),
+            "/login/link/{masked}"
+        );
+        assert_eq!(masked_path("/orders/ord12345"), "/orders/{masked}");
+        assert_eq!(masked_path("/u/ann@x.test/a%20b"), "/u/{masked}/{masked}");
     }
 
     fn post(c: &CrossOrigin, pairs: &[(&'static str, &'static str)]) -> Result<(), Refusal> {

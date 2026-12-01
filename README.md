@@ -153,7 +153,7 @@ static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate::Migrator::DEFAULT;
 async fn main() -> anyhow::Result<()> {
     let _logging = logging::init(&logging::Options {
         service: "myapp",
-        default_filter: "myapp=info,tower_http=info".into(),
+        default_filter: "warn,myapp=info,tower_http=info".into(),
         json: !env::flag("DEBUG", false)?,
         otel_endpoint: env::var("OTEL_EXPORTER_OTLP_ENDPOINT"),
         ..logging::Options::default()
@@ -168,6 +168,14 @@ async fn main() -> anyhow::Result<()> {
     serve::serve(&bind, router(pool), serve::shutdown_signal()).await
 }
 ```
+
+A filter's bare level (`warn` above) is the level for every target it does not name.
+`logging::init` puts `warn,` in front of a `default_filter` or `RUST_LOG` that names
+none (`myapp=info` becomes `warn,myapp=info`, `logging::with_default_level`), because a
+filter of targets alone turns off the rest, and with them the warnings and errors the
+shared crates log: owt-web's 500 causes and cross-origin refusals, owt-audit's
+failures, the panic hook's line. A bare level the operator writes is kept, `off`
+included. A blank or unparsable `RUST_LOG` falls back to `default_filter`.
 
 A credential is read with `env::secret`, which returns a
 `logging::Sensitive<String>` that prints as `[redacted]` (`expose()` reads it), so
@@ -516,8 +524,10 @@ rest of the order the prose above implies, in the one correct order, so an app d
 re-derive it (axum runs the layers in the reverse of the order they are written, and a
 mistake is silent). Innermost first: a marked `NotFound` fallback; the account loader,
 inside `Limits` so its database read counts against the deadline; `Limits`; the panic
-catcher, which answers a panic in a handler or the loader with a marked 500 (logged at
-ERROR through `logging::scrub`) instead of dropping the connection; the metrics
+catcher, which answers a panic in a handler or the loader with a marked 500 instead of
+dropping the connection, and logs one ERROR line, `handler panicked; payload not
+logged`, inside the request's span (its request id; the JSON panic hook logs the
+location), never the payload, which can carry an `unwrap`ped error's `Debug`; the metrics
 timer, outside the limits and the catcher so a timed-out or panicked request is
 recorded as the 503 or 500 it is; the error pages, which draw that 500 like any other; the session layer, which seals nothing for a 5xx;
 `CrossOrigin`; then, around the routes and `/static` together, `Csp` (so error pages
@@ -717,6 +727,10 @@ the handler and write `<script nonce="{{ nonce }}">`.
   `tokio::spawn` (or a job queue) runs on. The client then sees a failure for work
   that completes, and a retry does it again; such a route is idempotent, or answers
   before the long part and lets the page poll for the result.
+- **A refusal is logged** at WARN with its reason, the method and the matched route
+  template (`/login/link/{token}`), or, for a path no route matched, the path with its
+  opaque segments (16 bytes or more, 8 or more with a digit, or carrying `@` or `%`)
+  shown as `{masked}`, so a token or an address in the URL stays out of the log.
 - **Trusted origins** are `scheme://host[:port]`; anything else (`null`, a wildcard,
   a bare host, a path, or `https://` from `https://$HOST` with `HOST` blank) is
   refused at start rather than trusting every sandboxed frame or silently nothing.

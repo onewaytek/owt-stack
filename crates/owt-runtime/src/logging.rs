@@ -3,7 +3,8 @@
 //! Logs go to stderr: stdout belongs to what a command prints, which scripts read (a
 //! slow-statement warning in the middle of `seed --json` breaks the JSON). Production
 //! logs are JSON lines; development logs are human-readable. `RUST_LOG` overrides the
-//! default filter.
+//! default filter. A filter that names no bare level gets `warn` as its default
+//! ([`with_default_level`]), so a target it leaves out still logs warnings and errors.
 //!
 //! A field whose name matches a denylist (`password`, `token`, `email`, `name` and
 //! others; see [`Options::redact_fields`]) is logged as `[redacted]` in both formats
@@ -58,7 +59,10 @@ use redaction::{RedactingFields, RedactingJsonEvent, RedactingJsonFields, Redact
 pub struct Options {
     /// The service name traces carry.
     pub service: &'static str,
-    /// The filter when `RUST_LOG` is unset, e.g. `"app=info,tower_http=info"`.
+    /// The filter when `RUST_LOG` is unset, e.g. `"warn,app=info,tower_http=info"`.
+    /// This and `RUST_LOG` get a `warn` default level when they name none (see
+    /// [`with_default_level`]), so targets the filter does not name still log their
+    /// warnings and errors.
     pub default_filter: String,
     /// JSON lines (production) rather than human-readable text.
     pub json: bool,
@@ -165,6 +169,35 @@ fn log_panic(info: &std::panic::PanicHookInfo<'_>) {
     );
 }
 
+/// The filter `init` installs: `RUST_LOG` when it is set, not blank and parses, else
+/// `default`, each through [`with_default_level`].
+fn env_filter(rust_log: Option<String>, default: &str) -> EnvFilter {
+    rust_log
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|s| EnvFilter::try_new(with_default_level(&s)).ok())
+        .unwrap_or_else(|| EnvFilter::new(with_default_level(default)))
+}
+
+/// `spec` with `warn,` in front when it names no bare level. A filter of targets alone
+/// (`myapp=info,tower_http=info`) turns off every target it does not name, so the
+/// warnings and errors the shared crates log (owt-web's 500 causes and refusals,
+/// owt-audit's failures, the panic hook's line) would vanish. A bare level the operator
+/// wrote (`info`, `error`, even `off`) is kept as written.
+pub fn with_default_level(spec: &str) -> String {
+    // An empty directive parses as a level (ERROR), so it is skipped.
+    let has_level = spec
+        .split(',')
+        .map(str::trim)
+        .any(|d| !d.is_empty() && d.parse::<tracing_subscriber::filter::LevelFilter>().is_ok());
+    if has_level {
+        spec.to_owned()
+    } else if spec.trim().is_empty() {
+        "warn".to_owned()
+    } else {
+        format!("warn,{spec}")
+    }
+}
+
 /// Keeps the trace exporter alive; dropping it flushes and shuts the exporter down.
 /// Hold it in `main` for the life of the process.
 #[must_use = "dropping the guard stops trace export"]
@@ -185,8 +218,7 @@ impl Drop for Guard {
 /// Install the global subscriber. Call once, first thing in `main`; a second call
 /// (or a test harness's own subscriber) leaves the first in place.
 pub fn init(opts: &Options) -> Guard {
-    let filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(&opts.default_filter));
+    let filter = env_filter(std::env::var("RUST_LOG").ok(), &opts.default_filter);
     let fmt_layer = fmt_layer(opts, std::io::stderr, None);
     if opts.json {
         std::panic::set_hook(Box::new(log_panic));
@@ -272,6 +304,59 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+
+    /// What a subscriber filtered by `filter` writes for a warning and an info line from
+    /// an unnamed target (`owt_web::error`) and an info line from `myapp`.
+    fn filtered(filter: EnvFilter) -> String {
+        let out = Capture::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(fmt_layer(&Options::default(), out.clone(), Some(false)).with_filter(filter));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!(target: "owt_web::error", "shared warn");
+            tracing::error!(target: "owt_web::error", "shared error");
+            tracing::info!(target: "owt_web::error", "shared info");
+            tracing::info!(target: "myapp", "app info");
+        });
+        let bytes = out.0.lock().unwrap().clone();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn a_filter_of_targets_alone_keeps_other_targets_warnings() {
+        // EnvFilter itself drops every unnamed target under a filter of targets alone.
+        let raw = filtered(EnvFilter::new("myapp=info"));
+        assert!(raw.contains("app info") && !raw.contains("shared"), "{raw}");
+
+        for spec in ["myapp=info", "  ", ""] {
+            let out = filtered(env_filter(None, spec));
+            assert!(out.contains("shared warn"), "{spec:?}: {out}");
+            assert!(out.contains("shared error"), "{spec:?}: {out}");
+            assert!(!out.contains("shared info"), "{spec:?}: {out}");
+        }
+        let out = filtered(env_filter(Some("myapp=info".into()), "off"));
+        assert!(
+            out.contains("app info") && out.contains("shared warn"),
+            "{out}"
+        );
+        assert!(!out.contains("shared info"), "{out}");
+    }
+
+    #[test]
+    fn an_explicit_bare_level_is_kept() {
+        assert_eq!(with_default_level("info"), "info");
+        assert_eq!(with_default_level("myapp=debug,info"), "myapp=debug,info");
+        assert_eq!(with_default_level("off"), "off");
+        assert_eq!(with_default_level("myapp=info"), "warn,myapp=info");
+        assert_eq!(with_default_level("myapp"), "warn,myapp");
+        assert_eq!(with_default_level("myapp=info,"), "warn,myapp=info,");
+        let out = filtered(env_filter(None, "info"));
+        assert!(
+            out.contains("shared info") && out.contains("app info"),
+            "{out}"
+        );
+        let out = filtered(env_filter(Some("off".into()), "info"));
+        assert!(out.is_empty(), "{out}");
+    }
 
     /// Collects everything a layer writes.
     #[derive(Clone, Default)]
