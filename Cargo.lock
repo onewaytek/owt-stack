@@ -3305,6 +3305,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "owt-llm"
+version = "0.16.1"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "futures",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+]
+
+[[package]]
 name = "owt-mail"
 version = "0.16.1"
 dependencies = [
@@ -4252,6 +4269,7 @@ dependencies = [
  "owt-bus",
  "owt-change",
  "owt-crypt",
+ "owt-llm",
  "owt-mail",
  "owt-runtime",
  "owt-storage",
@@ -4260,6 +4278,7 @@ dependencies = [
  "redis",
  "reqwest",
  "serde",
+ "serde_json",
  "sqlx",
  "time",
  "tokio",

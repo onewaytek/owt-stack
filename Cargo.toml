@@ -87,6 +87,7 @@ owt-crypt = { path = "crates/owt-crypt" }
 owt-storage = { path = "crates/owt-storage" }
 owt-audit = { path = "crates/owt-audit" }
 owt-mail = { path = "crates/owt-mail" }
+owt-llm = { path = "crates/owt-llm" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
