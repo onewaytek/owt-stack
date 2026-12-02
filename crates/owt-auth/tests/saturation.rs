@@ -34,19 +34,24 @@ async fn a_saturated_hasher_fails_fast_with_busy() {
         eprintln!("the slow check took {:?}", began.elapsed());
         checked
     });
-    // Let it take the permit.
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Let it take the permit (it takes it at once; the check then holds it for
+    // hundreds of milliseconds even on a fast machine).
+    tokio::time::sleep(Duration::from_millis(50)).await;
 
+    // Both waiters start together, so both give up 100 ms later, at about 150 ms,
+    // well inside the long check: no answer depends on how fast argon2 runs here.
     let began = Instant::now();
-    assert_eq!(
-        password::verify("correct horse", &stored).await,
-        Err(password::Busy)
+    let (checked, hashed) = tokio::join!(
+        password::verify("correct horse", &stored),
+        password::hash("x")
     );
     let waited = began.elapsed();
     assert!(
         !holder.is_finished(),
-        "the long check ended before the busy answer, so nothing was saturated"
+        "the long check ended before the busy answers, so nothing was saturated"
     );
+    assert_eq!(checked, Err(password::Busy));
+    assert!(hashed.unwrap_err().is::<password::Busy>());
     assert!(
         waited >= Duration::from_millis(100),
         "gave up after {waited:?}"
@@ -54,12 +59,6 @@ async fn a_saturated_hasher_fails_fast_with_busy() {
     assert!(
         waited < Duration::from_secs(2),
         "waited {waited:?}, not 100 ms"
-    );
-    assert!(
-        password::hash("x")
-            .await
-            .unwrap_err()
-            .is::<password::Busy>()
     );
 
     assert_eq!(holder.await.unwrap(), Ok(false));
