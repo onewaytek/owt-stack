@@ -1,6 +1,6 @@
 # Re-runs the rc promotions a moved rc refused. Vendored from owt-stack's
 # templates/workflows/requeue-rc.yml (see ci.yml's header for the drift rules); give
-# the cron minutes of the app's own.
+# the cron minutes of the app's own (the README's "Cron slots").
 name: Requeue rc promotions
 
 on:

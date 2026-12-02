@@ -15,7 +15,10 @@
 //! upload under a route's raised limit, passes unread. The backstop for that and any
 //! other way in is [`Error::Db`](crate::Error::Db): Postgres' own refusal of a NUL
 //! (SQLSTATE `22021` naming the byte `0x00`, or `22P05` naming `\u0000` for `jsonb`)
-//! maps to the same 400; either code with another cause stays a 500.
+//! maps to the same 400; either code with another cause stays a 500. The backstop
+//! can't tell where the NUL came from: one in text the server itself produced (a
+//! stored file, an upstream response) is answered 400 too, logged at WARN, so such a
+//! source strips or refuses NUL where it enters.
 //!
 //! `Stack::apply` mounts it inside `Limits`; an app composing by hand:
 //!

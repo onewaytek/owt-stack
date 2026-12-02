@@ -133,3 +133,61 @@ async fn postgres_refusing_a_nul_is_a_400() {
     let resp = owt_web::Error::Db(err).into_response();
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
+
+/// A body the middleware doesn't read (unsized, or over its cap) carries a NUL to the
+/// handler; the handler's insert fails in Postgres, and `Error::Db` answers the 400.
+#[tokio::test]
+async fn an_unread_body_meets_the_backstop() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let save = move |body: String| {
+        let url = url.clone();
+        async move {
+            let mut conn = PgConnection::connect(&url)
+                .await
+                .expect("DATABASE_URL connects");
+            sqlx::query("SELECT $1::text")
+                .bind(body)
+                .execute(&mut conn)
+                .await
+                .map_err(owt_web::Error::Db)?;
+            Ok::<_, owt_web::Error>("saved")
+        }
+    };
+    let sessions = Sessions::<Data>::new(
+        cookie::Key::generate(),
+        "session",
+        std::time::Duration::from_secs(3600),
+        false,
+    );
+    let app = Stack::new(sessions).apply(Router::new().route("/save", post(save)));
+    let send = |ct: &'static str, length: Option<usize>, body: &'static [u8]| {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/save")
+            .header("host", "example.test")
+            .header("origin", "http://example.test")
+            .header("sec-fetch-site", "same-origin")
+            .header(header::CONTENT_TYPE, ct);
+        if let Some(n) = length {
+            req = req.header(header::CONTENT_LENGTH, n);
+        }
+        let app = app.clone();
+        async move {
+            app.oneshot(req.body(Body::from(body)).unwrap())
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+    // A form without a length (chunked) passes the middleware unread, as does text of
+    // a kind it doesn't read.
+    let form = "application/x-www-form-urlencoded";
+    assert_eq!(send(form, None, b"a\0b").await, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        send("text/plain", Some(3), b"a\0b").await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(send(form, None, b"ab").await, StatusCode::OK);
+}

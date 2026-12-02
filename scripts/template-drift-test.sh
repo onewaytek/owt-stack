@@ -90,6 +90,8 @@ fresh; echo '      test-args: --features x' >>"$work/app/.github/workflows/ci.ym
 expect refuse "an unmarked input added to a caller"
 fresh; rm "$work/app/.github/workflows/rc-nightly.yml"
 expect pass "an optional caller left out"
+fresh; edit "$work/app/.github/workflows/release.yml" '/^  schedule: # owt:app$/d; /^    - cron: .* # owt:app$/d'
+expect pass "a manual-only release (schedule lines removed)"
 fresh; rm "$work/app/.github/workflows/ci.yml"
 expect refuse "ci.yml left out"
 fresh; awk -v pin="$pin" '!done && sub("@" pin, "@fedcba9876543210fedcba9876543210fedcba98") { done = 1 } 1' \

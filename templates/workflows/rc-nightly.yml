@@ -1,10 +1,11 @@
 # The rc prerelease (X.Y.Z-rc.N, and its image): once a night, main is merged into rc
-# and rc is released when its code moved since its newest rc tag and a releasable
+# and rc is released when its code moved since its last release tag and a releasable
 # commit (feat, fix, perf, revert, `!`) came with it; nothing is built otherwise. A dispatch does the same at once (`gh workflow run rc-nightly.yml`), and
 # `-f force=true` dispatches the release even when nothing moved (semantic-release
 # still releases only when rc has releasable commits since its last tag). Vendored from owt-stack's
 # templates/workflows/rc-nightly.yml (see ci.yml's header for the drift rules); give
-# the cron a minute of the app's own, after release.yml's.
+# the cron a minute of the app's own, after release.yml's (the README's
+# "Cron slots").
 name: rc nightly
 
 on:
@@ -13,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: Release rc even when its code is that of its newest rc tag
+        description: Release rc even when its code is that of its last release tag
         type: boolean
         default: false
 
