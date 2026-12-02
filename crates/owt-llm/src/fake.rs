@@ -28,7 +28,8 @@ struct Inner {
 /// One request the fake received. The key is never recorded.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Seen {
-    /// `/v1/messages`, `/v1/images/generations` or `/v1/images/edits`.
+    /// `/v1/messages`, `/v1/responses`, `/v1/images/generations` or
+    /// `/v1/images/edits`.
     pub path: String,
     /// The JSON body.
     pub body: Value,
@@ -54,7 +55,8 @@ pub struct FakeReply {
     pub status: u16,
     /// The response headers.
     pub headers: Vec<(String, String)>,
-    /// The JSON body. A Messages answer without `model` gets the request's.
+    /// The JSON body. A Messages or Responses answer without `model` gets the
+    /// request's.
     pub body: Value,
 }
 
@@ -99,6 +101,41 @@ impl FakeReply {
     #[must_use]
     pub fn max_tokens(text: impl Into<String>) -> Self {
         Self::message(json!([{"type": "text", "text": text.into()}]), "max_tokens")
+    }
+
+    /// An `OpenAI` Responses answer whose output is `text`, `status: completed`.
+    #[must_use]
+    pub fn response_text(text: impl Into<String>) -> Self {
+        Self::response(json!([{"type": "output_text", "text": text.into(), "annotations": []}]))
+    }
+
+    /// An `OpenAI` Responses answer whose text is `value` serialised (structured
+    /// output).
+    #[must_use]
+    pub fn response_json(value: &Value) -> Self {
+        Self::response_text(value.to_string())
+    }
+
+    /// An `OpenAI` Responses answer in which the model refuses with `text`.
+    #[must_use]
+    pub fn response_refusal(text: impl Into<String>) -> Self {
+        Self::response(json!([{"type": "refusal", "refusal": text.into()}]))
+    }
+
+    /// An `OpenAI` Responses answer with one output message of `content` parts.
+    #[allow(clippy::needless_pass_by_value)]
+    fn response(content: Value) -> Self {
+        Self::ok(json!({
+            "id": "resp_fake",
+            "object": "response",
+            "status": "completed",
+            "incomplete_details": null,
+            "output": [{"type": "message", "id": "msg_fake", "status": "completed",
+                        "role": "assistant", "content": content}],
+            "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2,
+                      "input_tokens_details": {"cached_tokens": 0},
+                      "output_tokens_details": {"reasoning_tokens": 0}},
+        }))
     }
 
     /// An `OpenAI` images answer holding `image` (any bytes).
@@ -218,10 +255,9 @@ impl Fake {
         let mut reply = scripted
             .or_else(|| otherwise.map(|f| f(&seen)))
             .unwrap_or_else(|| FakeReply::error(418, "fake_unscripted"));
-        if path == "/v1/messages"
-            && reply.body.get("content").is_some()
-            && reply.body.get("model").is_none()
-        {
+        let answer = (path == "/v1/messages" && reply.body.get("content").is_some())
+            || (path == "/v1/responses" && reply.body.get("output").is_some());
+        if answer && reply.body.get("model").is_none() {
             reply.body["model"] = body["model"].clone();
         }
         reply

@@ -1,5 +1,7 @@
-//! `OpenAI`'s Images API: `POST /v1/images/generations`, and `POST /v1/images/edits`
-//! when the request carries input images (sent as JSON, each a base64 data URL).
+//! `OpenAI`'s APIs: the Images API ([`OpenAiImages`]: `POST /v1/images/generations`,
+//! and `POST /v1/images/edits` when the request carries input images, sent as JSON,
+//! each a base64 data URL) and the Responses API for text ([`OpenAiResponses`]:
+//! `POST /v1/responses`).
 
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -10,6 +12,10 @@ use serde_json::{Map, Value, json};
 
 use crate::http::{Body, Builder, Core, record, transport};
 use crate::{CallInfo, Error, Provider, Timeouts, Usage};
+
+mod text;
+
+pub use text::{OpenAiResponses, ResponsesRequest, ResponsesResponse};
 
 /// `OpenAI`'s API host, the client's default and only allowed host.
 pub const HOST: &str = "api.openai.com";
@@ -48,6 +54,16 @@ impl OpenAiImages {
     /// A builder for a client that authenticates with `api_key`.
     pub fn builder(api_key: impl Into<String>) -> Builder<OpenAiImages> {
         Builder::new(Provider::OpenAi, api_key.into(), HOST, Timeouts::images())
+    }
+
+    /// A builder configured from the environment: `OPENAI_API_KEY` (required),
+    /// `OPENAI_BASE_URL`, `OPENAI_ORG_ID` and `LLM_ALLOWED_HOSTS` (see
+    /// [`Builder`]'s environment section).
+    ///
+    /// # Errors
+    /// [`Error::Config`] naming `OPENAI_API_KEY` when it is unset or empty.
+    pub fn from_env() -> Result<Builder<OpenAiImages>, Error> {
+        Builder::from_vars(Self::builder, &crate::http::process_env)
     }
 
     /// A client over `fake`, with no retry waits worth noticing: for tests.

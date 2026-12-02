@@ -1,6 +1,6 @@
 [package]
 name = "owt-llm"
-description = "Model APIs for apps on owt-stack: Anthropic Messages and OpenAI image generation behind one client, with retries, timeouts, a host allow-list, usage hooks, body-free logging and a fake transport for tests."
+description = "Model APIs for apps on owt-stack: Anthropic Messages, OpenAI Responses (text) and OpenAI image generation behind one transport, with retries, timeouts, a host allow-list, usage hooks, body-free logging, from_env and a fake transport for tests."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

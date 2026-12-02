@@ -1,11 +1,14 @@
 //! Model APIs for apps on owt-stack.
 //!
-//! Two clients over one transport: [`Anthropic`] for the Messages API (text, vision,
-//! structured output, streaming, prompt caching) and [`OpenAiImages`] for `OpenAI`'s
-//! Images API (generation and edits). Both are built with a [`Builder`] and share:
+//! Three clients over one transport: [`Anthropic`] for the Messages API (text, vision,
+//! structured output, streaming, prompt caching), [`OpenAiResponses`] for `OpenAI`'s
+//! Responses API (text, structured output, conversation chaining) and
+//! [`OpenAiImages`] for `OpenAI`'s Images API (generation and edits). Each is built
+//! with a [`Builder`] (by hand, or from the environment with `from_env`) and they
+//! share:
 //!
-//! - **a closed set of endpoints**: `POST /v1/messages`, `POST /v1/images/generations`
-//!   and `POST /v1/images/edits`, nothing else;
+//! - **a closed set of endpoints**: `POST /v1/messages`, `POST /v1/responses`,
+//!   `POST /v1/images/generations` and `POST /v1/images/edits`, nothing else;
 //! - **a host allow-list**: the base URL is an https origin on a listed host
 //!   ([`Builder::allowed_hosts`]), checked when the client is built; loopback http
 //!   only with [`Builder::allow_loopback_http`]; redirects are never followed;
@@ -36,14 +39,16 @@ pub mod openai;
 pub use anthropic::{Anthropic, MessagesRequest, MessagesResponse};
 pub use fake::{Fake, FakeReply, Seen};
 pub use http::Builder;
-pub use openai::{ImageRequest, ImageResponse, OpenAiImages};
+pub use openai::{
+    ImageRequest, ImageResponse, OpenAiImages, OpenAiResponses, ResponsesRequest, ResponsesResponse,
+};
 
 /// Which API a call went to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Provider {
     /// Anthropic's Messages API.
     Anthropic,
-    /// `OpenAI`'s Images API.
+    /// `OpenAI`'s Responses or Images API.
     OpenAi,
 }
 
@@ -65,7 +70,8 @@ impl fmt::Display for Provider {
 }
 
 /// The tokens a call consumed. Field names follow the Messages API's `usage`; an
-/// `OpenAI` image call fills `image_input_tokens` and `image_output_tokens` too.
+/// `OpenAI` image call fills `image_input_tokens` and `image_output_tokens` too; an
+/// `OpenAI` text call reports its cached input as `cache_read_input_tokens`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Usage {
@@ -133,9 +139,10 @@ pub struct CallInfo<'a> {
     pub provider: Provider,
     /// The model asked for.
     pub model: &'a str,
-    /// The app's name for the operation ([`MessagesRequest::label`]).
+    /// The app's name for the operation ([`MessagesRequest::label`] and its
+    /// counterparts).
     pub label: Option<&'a str>,
-    /// The request's `max_tokens` (Messages only).
+    /// The request's `max_tokens` (Messages) or `max_output_tokens` (Responses).
     pub max_tokens: Option<u32>,
 }
 
@@ -157,7 +164,8 @@ pub struct CallRecord {
     pub latency: Duration,
     /// Tokens consumed (zero for a call that failed).
     pub usage: Usage,
-    /// The Messages API's `stop_reason`, when it answered.
+    /// The Messages API's `stop_reason`, or the Responses API's `status` (its
+    /// `incomplete_details.reason` when incomplete), when it answered.
     pub stop_reason: Option<String>,
     /// `None` for a call that answered; the error's `Display` otherwise.
     pub error: Option<String>,

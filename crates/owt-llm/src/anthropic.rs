@@ -47,6 +47,16 @@ impl Anthropic {
         )
     }
 
+    /// A builder configured from the environment: `ANTHROPIC_API_KEY` (required),
+    /// `ANTHROPIC_BASE_URL` and `LLM_ALLOWED_HOSTS` (see [`Builder`]'s environment
+    /// section).
+    ///
+    /// # Errors
+    /// [`Error::Config`] naming `ANTHROPIC_API_KEY` when it is unset or empty.
+    pub fn from_env() -> Result<Builder<Anthropic>, Error> {
+        Builder::from_vars(Self::builder, &crate::http::process_env)
+    }
+
     /// A client over `fake`, with no retry waits worth noticing: for tests.
     ///
     /// # Panics

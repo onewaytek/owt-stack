@@ -12,7 +12,7 @@ Rust, Axum, SQLx on Postgres, Redis, Askama, htmx and Tailwind, deployed to Open
 | `owt-crypt` | envelope field encryption: XChaCha20-Poly1305 field seals under data keys per tenant wrapped by a KEK, ciphertexts bound to their table, column and row, key versions with rotation, re-encryption and rewrap jobs, HMAC blind indexes for equality search, zeroized keys; a local KEK for development and staging, and a YubiHSM 2 KEK (feature `yubihsm`) |
 | `owt-storage` | objects in an S3-compatible bucket (B2, R2, MinIO): client-side encryption through `owt-crypt` in bounded memory, streaming multipart uploads, presigned URLs, verified deletion |
 | `owt-mail` | outgoing email: one `Mailer` over SMTP (lettre), Resend or SES, plain text with an HTML alternative, recipients parsed as mailboxes (no header injection), a timeout, credentials kept out of `Debug`; an in-memory outbox and a failing transport for tests; an allowlist for demo deployments; a not-configured mode callers report instead of failing |
-| `owt-llm` | model APIs: Anthropic Messages (typed requests, prompt-cache breakpoints, structured output, streaming) and OpenAI image generation and edits; retries honouring `retry-after`, timeouts, a host allow-list with no redirects, an observer for budgets and ledgers, logs and `Debug` without prompts or answers; a fake transport for tests |
+| `owt-llm` | model APIs: Anthropic Messages (typed requests, prompt-cache breakpoints, structured output, streaming) OpenAI text (Responses API: structured output, conversation chaining) and OpenAI image generation and edits; `from_env` with the SDKs' variable names; retries honouring `retry-after`, timeouts, a host allow-list with no redirects, an observer for budgets and ledgers, logs and `Debug` without prompts or answers; a fake transport for tests |
 | `owt-audit` | an append-only, hash-chained audit log: one chain per tenant, SHA-256 over a canonical encoding, triggers that refuse changes, a verifier (and its clap subcommand, feature `cli`), and anchoring of the chain heads to external write-once storage |
 | `owt-change` | change requests from a site's own pages: a floating "Request a change" button for signed-in admins, and the endpoint that forwards what they ask, with who asked, to a work tracker under the site's key |
 | `owt-bus` | topic fan-out to a replica's sockets and streams, across replicas over Redis pub/sub, with heartbeat, resubscription and resync |
@@ -4216,12 +4216,13 @@ assert_eq!(first_link(&last.text), Some("https://myapp.example/l/abc"));
 
 ### Model APIs
 
-`owt-llm` calls Anthropic's Messages API (`Anthropic`) and OpenAI's Images API
-(`OpenAiImages`). Both clients are built once, kept in the app's state, and share
-the same transport rules:
+`owt-llm` calls Anthropic's Messages API (`Anthropic`), OpenAI's Responses API for
+text (`OpenAiResponses`) and OpenAI's Images API (`OpenAiImages`). The clients are
+built once, kept in the app's state, and share the same transport rules:
 
-- **Closed endpoints.** `POST /v1/messages`, `POST /v1/images/generations` and
-  `POST /v1/images/edits`, nothing else (no Batches, no Files).
+- **Closed endpoints.** `POST /v1/messages`, `POST /v1/responses`,
+  `POST /v1/images/generations` and `POST /v1/images/edits`, nothing else (no
+  Batches, no Files).
 - **Host allow-list.** The base URL is an https origin (no path) on an allowed host:
   `api.anthropic.com` or `api.openai.com` unless `allowed_hosts` replaces the list.
   `allow_loopback_http()` admits `http://127.0.0.1:port` for a local stand-in.
@@ -4233,8 +4234,9 @@ the same transport rules:
   `x-should-retry` is obeyed. A stream is retried only until it starts. An app whose
   queue retries jobs builds with `Retry::none()`.
 - **Timeouts.** `Timeouts::messages()` (10 s connect, 10 min an attempt, 2 min idle
-  between stream chunks) and `Timeouts::images()` (5 min an attempt);
-  `MessagesRequest::timeout` tightens one call.
+  between stream chunks; Messages and Responses) and `Timeouts::images()` (5 min an
+  attempt); `MessagesRequest::timeout` and `ResponsesRequest::timeout` tighten one
+  call.
 - **Logging without bodies.** One event per call at target `owt_llm`: provider, model,
   label, request id, message id, attempts, latency, tokens and stop reason. Prompts,
   answers, images and the key are never logged, and `Debug` of every request and
@@ -4245,6 +4247,23 @@ the same transport rules:
   (`admit`: budgets, quotas, consent; the call fails with `Error::Denied`) and gets a
   `CallRecord` after every call (`record`: ledgers, audit). `Usage::cost_usd` prices a
   call at rates the app supplies.
+
+Each client's `from_env()` returns its builder configured from the variables the
+providers' own SDKs read, so the rest of the builder stays available
+(`Anthropic::from_env()?.observer(..).build()?`):
+
+| Variable | Client | Meaning |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | `Anthropic` | The key. Required. |
+| `ANTHROPIC_BASE_URL` | `Anthropic` | The origin, in place of `https://api.anthropic.com`. |
+| `OPENAI_API_KEY` | `OpenAiResponses`, `OpenAiImages` | The key. Required. |
+| `OPENAI_BASE_URL` | `OpenAiResponses`, `OpenAiImages` | The origin, in place of `https://api.openai.com`; a trailing `/v1` is dropped. |
+| `OPENAI_ORG_ID` | `OpenAiResponses`, `OpenAiImages` | Sent as `OpenAI-Organization`. |
+| `LLM_ALLOWED_HOSTS` | all | Comma-separated hosts replacing the provider's allow-list. |
+
+A base URL on another host (a proxy) also needs that host in `LLM_ALLOWED_HOSTS`. An
+empty variable counts as unset, and an error names the variable, never its value
+(`configuration: OPENAI_API_KEY is not set`).
 
 The request carries no `temperature`, `top_p` or `top_k` (the API version it sends,
 `anthropic::API_VERSION`, refuses them). A refusal or an answer cut off at
@@ -4312,6 +4331,44 @@ sets a top-level field the typed request does not name (`fallbacks`, say), and
 `Block::Raw` carries any block it does not type (thinking, server-tool results), so an
 assistant turn sent back with `MessagesResponse::to_message` is unchanged.
 
+Text from OpenAI goes through the Responses API. `json_schema(name, schema)` sends a
+strict schema (`text.format`), `previous(id)` continues the conversation of an earlier
+response, and `instructions` is the system prompt. An `incomplete` answer or a
+refusal is an answer, not an error (`incomplete_reason()`, `refusal()`):
+
+```rust,no_run
+use std::time::Duration;
+
+use owt_llm::{OpenAiResponses, ResponsesRequest};
+
+#[derive(serde::Deserialize)]
+struct Nicknames {
+    nicknames: Vec<String>,
+}
+
+# async fn demo(previous: Option<String>) -> anyhow::Result<()> {
+let openai = OpenAiResponses::from_env()?.build()?;
+let request = ResponsesRequest::new("gpt-4o-mini", "Five nicknames for a quiz night.")
+    .instructions("Short, playful, family-friendly nicknames.")
+    .previous(previous)
+    .json_schema("nicknames", serde_json::json!({
+        "type": "object",
+        "properties": {"nicknames": {"type": "array", "items": {"type": "string"}}},
+        "required": ["nicknames"],
+        "additionalProperties": false,
+    }))
+    .timeout(Duration::from_secs(10))
+    .label("nicknames");
+let answer = openai.responses(&request).await?;
+if let Some(reason) = answer.incomplete_reason() {
+    anyhow::bail!("cut off: {reason}");
+}
+let Nicknames { nicknames } = answer.json()?;
+// `answer.id` continues the conversation: "those are taken, five more".
+tracing::info!(count = nicknames.len(), next = ?answer.id, "nicknames");
+# Ok(()) }
+```
+
 Images:
 
 ```rust,no_run
@@ -4338,7 +4395,8 @@ match images.images(&request).await {
 In tests, `Fake` stands in for either API behind the real client, so retries, hooks
 and logging run as in production and nothing touches the network. Each request is
 answered with the next scripted `FakeReply` (`text`, `json`, `refusal`, `max_tokens`,
-`overloaded`, `rate_limited`, `error`, `image`, `moderation_blocked`), or by the
+`response_text`, `response_json`, `response_refusal`, `overloaded`, `rate_limited`,
+`error`, `image`, `moderation_blocked`), or by the
 `otherwise` closure, and recorded with its path, body and headers (never the key):
 
 ```rust
@@ -4367,7 +4425,8 @@ assert_eq!((record.attempts, record.usage.input_tokens), (2, 9));
 # }
 ```
 
-`Anthropic::fake(&fake)` and `OpenAiImages::fake(&fake)` are the same with a 1 ms
+`Anthropic::fake(&fake)`, `OpenAiResponses::fake(&fake)` and `OpenAiImages::fake(&fake)`
+are the same with a 1 ms
 backoff. `docs/owt-llm-DESIGN.md` says what the crate owns and what stays in the app.
 
 ### Audit log

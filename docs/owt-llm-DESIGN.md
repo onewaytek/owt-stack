@@ -1,7 +1,8 @@
 # owt-llm: design
 
-One client for the two model APIs apps on owt-stack call: Anthropic's Messages API
-(text, vision, structured output, streaming) and OpenAI's Images API (generation and
+One transport for the model APIs apps on owt-stack call: Anthropic's Messages API
+(text, vision, structured output, streaming), OpenAI's Responses API (text,
+structured output, conversation chaining) and OpenAI's Images API (generation and
 edits). Before this crate, each app carried its own client, each with its own
 `anthropic-version` constant, retry rule, timeout, error classification and log
 redaction. This document says what the crate owns, what stays in the apps, and what
@@ -18,9 +19,9 @@ each app needs to adopt it.
 2. **Nothing sensitive leaves through the side doors.** Prompt and response bodies
    never reach a log line, an error's `Display`, or a `Debug` of the crate's types. The
    API key never does either.
-3. **The endpoints are closed.** The client can reach `POST /v1/messages` (Anthropic)
-   and `POST /v1/images/generations` / `POST /v1/images/edits` (OpenAI), and nothing
-   else: no Batches, no Files, no arbitrary path. A base URL is an origin checked
+3. **The endpoints are closed.** The clients can reach `POST /v1/messages`
+   (Anthropic) and `POST /v1/responses`, `POST /v1/images/generations` /
+   `POST /v1/images/edits` (OpenAI), and nothing else: no Batches, no Files, no arbitrary path. A base URL is an origin checked
    against a host allow-list at start-up, and redirects are never followed.
 4. **Tests never touch the network.** A `Fake` transport stands in for either API
    behind the real client, so an app's tests exercise its retry, hook and logging
@@ -45,6 +46,8 @@ each app needs to adopt it.
 | Logging | One `tracing` event per call at `owt_llm` target: ids, model, label, attempts, status, latency, tokens. Errors log status and error type only | Anything more, under its own rules |
 | Errors | `Error` with `is_retryable`, `retry_after`, `status`, `kind`; the provider's message is available through `provider_message()` but never in `Display` | Mapping to its own error type |
 | Test double | `Fake`: scripted replies (text, JSON, refusal, `max_tokens`, 429/529, moderation block, image), a fallback closure, every request recorded (path, body, header names) | Its fixtures, its own deterministic "offline" model for dev mode |
+| OpenAI text | `OpenAiResponses::responses(&ResponsesRequest)`: `instructions`, text `input`, `previous_response_id`, a strict `json_schema` (`text.format`), `max_output_tokens`; the answer's `output_text` parts joined, `json::<T>()`, `refusal()`, `incomplete_reason()`, the response id, usage (cached input as cache reads) | Prompts, models, schemas, what an incomplete or refused answer means |
+| Configuration | `from_env()` on each client: `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`, optional `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL`, `OPENAI_ORG_ID`, `LLM_ALLOWED_HOSTS`; returns the builder | Anything else it configures, other variable names (by calling the builder itself) |
 | OpenAI images | `OpenAiImages::images(&ImageRequest)`: generations, or edits when the request carries input images; base64 decoded; usage including image tokens; moderation blocks as `Error::Blocked` | Prompt text, size/quality choices, estimated usage when none is reported |
 | Moderation | none | The app (a moderation call of its own, a vision check) |
 | PHI rules | The guarantees above (closed endpoints, no bodies in logs, no betas on request) | Which data may be sent, audit of each call, BAA scope |
@@ -56,15 +59,19 @@ owt_llm
 ├── Anthropic                  client; Anthropic::builder(key) → Builder<Anthropic>
 │   ├── messages(&MessagesRequest) -> Result<MessagesResponse, Error>
 │   └── stream(&MessagesRequest, &mut dyn FnMut(&str)) -> Result<MessagesResponse, Error>
+├── OpenAiResponses            client; OpenAiResponses::builder(key) → Builder<OpenAiResponses>
+│   └── responses(&ResponsesRequest) -> Result<ResponsesResponse, Error>
 ├── OpenAiImages               client; OpenAiImages::builder(key) → Builder<OpenAiImages>
 │   └── images(&ImageRequest) -> Result<ImageResponse, Error>
+│                              each client: builder, from_env, fake
 ├── Builder<C>                 base_url, allowed_hosts, allow_loopback_http, timeouts,
 │                              retry, observer, fake, build; Anthropic: beta, no_betas;
 │                              OpenAI: organization
 ├── anthropic::{MessagesRequest, Message, Role, Block, ImageSource, CacheControl,
 │               OutputConfig, Effort, Format, MessagesResponse, StopReason, StopDetails,
 │               API_VERSION}
-├── openai::{ImageRequest, InputImage, ImageResponse, GeneratedImage}
+├── openai::{ResponsesRequest, ResponsesResponse,
+│            ImageRequest, InputImage, ImageResponse, GeneratedImage}
 ├── Retry, Timeouts            policies with defaults
 ├── Observer, CallInfo, CallRecord, CallLog (an Observer that keeps records, for tests)
 ├── Usage, Pricing, Provider
@@ -81,11 +88,30 @@ keeps it and implements it with the client.
 
 - `anthropic-version: 2026-10-21` (`anthropic::API_VERSION`). The request types have no
   `temperature`, `top_p` or `top_k`: that version rejects them.
-- Timeouts: connect 10 s; a non-streamed attempt 10 min (Anthropic) or 5 min (OpenAI
-  images, which take up to two minutes at high quality); a stream's idle gap 2 min
+- Timeouts: connect 10 s; a non-streamed attempt 10 min (Anthropic, OpenAI text) or
+  5 min (OpenAI images, which take up to two minutes at high quality); a stream's idle gap 2 min
   (Anthropic sends pings during long thinking).
 - Retry: 2 retries, first backoff 500 ms, cap 8 s, `retry-after` honoured up to 60 s.
 - Hosts: `api.anthropic.com`, `api.openai.com`.
+
+### Configuration from the environment
+
+Each client has `from_env()`, which reads the variables the providers' own SDKs read
+and returns the builder (so an observer, retry policy or timeouts can still be set):
+
+- `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`: the key, required.
+- `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL`: the origin, optional, per provider. One
+  shared `LLM_BASE_URL` was rejected: an app calling both providers needs two
+  origins, and the per-provider names are the ones operators already set. A trailing
+  `/v1` on `OPENAI_BASE_URL` (the OpenAI SDK's form) is dropped.
+- `OPENAI_ORG_ID`: the `OpenAI-Organization` header, optional.
+- `LLM_ALLOWED_HOSTS`: comma-separated hosts replacing the provider's own list,
+  optional, one for both providers. A base URL is never added to the list by itself
+  being set: pointing a client at a proxy takes two variables, on purpose.
+
+An empty variable counts as unset. A missing key is `Error::Config` naming the
+variable; a base URL off the list is `Error::Config` naming the variable. No error
+quotes a value.
 
 ### Why raw HTTP
 
@@ -125,7 +151,9 @@ arrives: after that, text has reached the caller.
 - Message Batches, Files, token counting and Models endpoints (an app handling
   health data may not use the first two; no app calls the others). Adding one is a new method and a
   new `Endpoint` variant, not a new client.
-- OpenAI text (Chat Completions, Responses). See "Adoption" below.
+- OpenAI Chat Completions, Responses streaming, Responses tools and multi-part
+  `input`. The Responses client covers text in, text or schema-bound JSON out, and
+  chaining; `ResponsesRequest::field` sets any other top-level field.
 - Tool-use loops, agents, MCP. The types carry tool definitions and tool blocks so an
   app can run its own loop.
 - Budgets, quotas, moderation, consent, audit, price tables.
@@ -159,8 +187,10 @@ with the coordinator.
   type (and the compile-fail tests on it) and converts it.
 - An `Observer` writes its audit event per call: `CallRecord` has the request id,
   model, tokens and outcome, never content.
-- Today it does not retry; `Retry::none()` keeps that, and whether retries are
-  acceptable is the app's decision.
+- Note drafts use the default retries (`Retry::default()`, decided 2026-12-02): a
+  draft is requested while the clinician waits, and a retried 429 or 529 is better
+  than a failed draft. Audit records one `CallRecord` per call, so the attempts
+  count shows the retries.
 
 ### An app with vision and image edits
 
@@ -177,6 +207,28 @@ with the coordinator.
 
 ### An app that calls OpenAI's Responses API for text
 
-- owt-llm does not cover OpenAI text. Either its calls move to Anthropic Messages with
-  `Format::json_schema` (conversation chaining becomes resending prior turns), or it
-  keeps its own client. That is a decision for the app.
+- Its raw client becomes `OpenAiResponses`: each call is a `ResponsesRequest` with
+  `instructions`, the input text, `previous(id)` for a follow-up ("that one is
+  taken"), a strict `json_schema(name, schema)` and the call's own `timeout`; the
+  answer's `json::<T>()` and `id` replace its own output-text parser.
+- Its configuration can move to `OpenAiResponses::from_env()` (`OPENAI_API_KEY`,
+  `OPENAI_BASE_URL` with or without `/v1`, `OPENAI_ORG_ID`); an app keeping other
+  variable names calls the builder with its own values.
+- Its fallbacks for a failed call (an offline model, exact-match grouping) stay in the
+  app and now also see retried 429s and 5xx before giving up.
+- Tests script `FakeReply::response_json` behind `OpenAiResponses::fake`.
+
+## Decisions
+
+- **2026-11-30: a shared crate.** The per-app clients become one owt-stack crate,
+  `owt-llm`, with the scope above (approved by the user).
+- **2026-12-02: OpenAI text.** `OpenAiResponses` covers the Responses API calls an app
+  makes for text (structured output and chaining), so it moves to owt-llm instead of
+  keeping its own client or moving to Anthropic.
+- **2026-12-02: `from_env`.** Each client reads the SDKs' variable names, a base URL
+  per provider (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`), and one optional
+  `LLM_ALLOWED_HOSTS`. Errors name the variable, never the value.
+- **2026-12-02: retries for health-data drafts.** The app that sends health data uses
+  `Retry::default()` for note drafts rather than `Retry::none()`.
+- **Open: the API version** is a constant (`anthropic::API_VERSION`), not a setting,
+  while every app is on it.

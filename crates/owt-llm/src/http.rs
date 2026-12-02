@@ -14,8 +14,26 @@ use crate::{CallInfo, CallRecord, Error, Fake, Observer, Provider, Retry, Timeou
 /// Loopback hosts [`Builder::allow_loopback_http`] admits over plain http.
 const LOOPBACK: &[&str] = &["127.0.0.1", "localhost", "[::1]"];
 
-/// Builds an [`Anthropic`](crate::Anthropic) or [`OpenAiImages`](crate::OpenAiImages)
-/// client. `C` is the client it builds.
+/// Builds an [`Anthropic`](crate::Anthropic), [`OpenAiResponses`](crate::OpenAiResponses)
+/// or [`OpenAiImages`](crate::OpenAiImages) client. `C` is the client it builds.
+///
+/// # From the environment
+///
+/// Each client's `from_env` returns a builder configured from these variables, named
+/// as the providers' own SDKs name them; the builder's other settings stay available.
+///
+/// | Variable | Client | Meaning |
+/// |---|---|---|
+/// | `ANTHROPIC_API_KEY` | Anthropic | The key. Required. |
+/// | `ANTHROPIC_BASE_URL` | Anthropic | The origin, in place of `https://api.anthropic.com`. |
+/// | `OPENAI_API_KEY` | `OpenAI` | The key. Required. |
+/// | `OPENAI_BASE_URL` | `OpenAI` | The origin, in place of `https://api.openai.com`; a trailing `/v1` (the `OpenAI` SDK's form) is dropped. |
+/// | `OPENAI_ORG_ID` | `OpenAI` | Sent as `OpenAI-Organization`. |
+/// | `LLM_ALLOWED_HOSTS` | all | Comma-separated hosts replacing the provider's own allow-list. |
+///
+/// A base URL on another host needs that host in `LLM_ALLOWED_HOSTS`: the allow-list
+/// is never widened by the base URL itself. An empty variable counts as unset. Errors
+/// name the variable, never its value.
 #[must_use]
 pub struct Builder<C> {
     pub(crate) provider: Provider,
@@ -60,6 +78,44 @@ impl<C> Builder<C> {
             fake: None,
             _client: PhantomData,
         }
+    }
+
+    /// Reads the variables in the type's documentation through `var`, over the
+    /// builder `make` returns for the key.
+    pub(crate) fn from_vars(
+        make: fn(String) -> Self,
+        var: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Self, Error> {
+        let get = |name: &str| var(name).filter(|v| !v.trim().is_empty());
+        let mut builder = make(String::new());
+        let (key_var, url_var) = match builder.provider {
+            Provider::Anthropic => ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"),
+            Provider::OpenAi => ("OPENAI_API_KEY", "OPENAI_BASE_URL"),
+        };
+        let key = get(key_var).ok_or_else(|| Error::Config(format!("{key_var} is not set")))?;
+        key.trim().clone_into(&mut builder.key);
+        if let Some(hosts) = get("LLM_ALLOWED_HOSTS") {
+            builder.hosts = hosts
+                .split(',')
+                .map(str::trim)
+                .filter(|h| !h.is_empty())
+                .map(str::to_owned)
+                .collect();
+        }
+        if let Some(url) = get(url_var) {
+            let mut url = url.trim().trim_end_matches('/');
+            if builder.provider == Provider::OpenAi {
+                url = url.strip_suffix("/v1").unwrap_or(url);
+            }
+            let url = url.to_owned();
+            origin(&url, &builder.hosts, builder.loopback)
+                .map_err(|e| Error::Config(format!("{url_var}: {}", config_message(e))))?;
+            builder.base_url = url;
+        }
+        if builder.provider == Provider::OpenAi {
+            builder.organization = get("OPENAI_ORG_ID").map(|v| v.trim().to_owned());
+        }
+        Ok(builder)
     }
 
     /// The API's origin (`https://host`, no path). It must name an allowed host.
@@ -136,6 +192,19 @@ impl<C> Builder<C> {
             no_betas: self.no_betas,
             organization: self.organization,
         })
+    }
+}
+
+/// The process environment, for `from_env`.
+pub(crate) fn process_env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+/// A configuration error's message without its `configuration: ` prefix.
+fn config_message(e: Error) -> String {
+    match e {
+        Error::Config(m) => m,
+        e => e.to_string(),
     }
 }
 
@@ -550,6 +619,74 @@ mod tests {
         ] {
             assert!(origin(bad, &hosts(), false).is_err(), "{bad}");
         }
+    }
+
+    fn vars(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let pairs: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        move |name| {
+            pairs
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.clone())
+        }
+    }
+
+    #[test]
+    fn the_environment_names_the_missing_variable_never_a_value() {
+        let e = Builder::from_vars(crate::Anthropic::builder, &vars(&[])).unwrap_err();
+        assert_eq!(e.to_string(), "configuration: ANTHROPIC_API_KEY is not set");
+        let e = Builder::from_vars(
+            crate::OpenAiResponses::builder,
+            &vars(&[("OPENAI_API_KEY", " ")]),
+        )
+        .unwrap_err();
+        assert_eq!(e.to_string(), "configuration: OPENAI_API_KEY is not set");
+        let e = Builder::from_vars(
+            crate::Anthropic::builder,
+            &vars(&[
+                ("ANTHROPIC_API_KEY", "sk-secret"),
+                ("ANTHROPIC_BASE_URL", "https://proxy.example"),
+            ]),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.starts_with("configuration: ANTHROPIC_BASE_URL: "), "{e}");
+        assert!(
+            !e.contains("sk-secret") && !e.contains("proxy.example"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn the_environment_sets_key_origin_hosts_and_organization() {
+        let b = Builder::from_vars(
+            crate::OpenAiResponses::builder,
+            &vars(&[
+                ("OPENAI_API_KEY", "sk-o"),
+                ("OPENAI_BASE_URL", "https://proxy.example/v1/"),
+                ("OPENAI_ORG_ID", "org-1"),
+                ("LLM_ALLOWED_HOSTS", "api.openai.com, proxy.example"),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(
+            (b.key.as_str(), b.base_url.as_str()),
+            ("sk-o", "https://proxy.example")
+        );
+        assert_eq!(b.hosts, ["api.openai.com", "proxy.example"]);
+        assert_eq!(b.organization.as_deref(), Some("org-1"));
+        let b = Builder::from_vars(
+            crate::Anthropic::builder,
+            &vars(&[("ANTHROPIC_API_KEY", "sk-a"), ("OPENAI_ORG_ID", "org-1")]),
+        )
+        .unwrap();
+        assert_eq!(b.base_url, "https://api.anthropic.com");
+        assert_eq!(b.hosts, ["api.anthropic.com"]);
+        assert!(b.organization.is_none());
+        assert!(b.build().is_ok());
     }
 
     #[test]

@@ -14,7 +14,8 @@ use owt_llm::anthropic::{Block, Effort, StopReason};
 use owt_llm::openai::InputImage;
 use owt_llm::{
     Anthropic, CallInfo, CallLog, CallRecord, Error, Fake, FakeReply, ImageRequest,
-    MessagesRequest, Observer, OpenAiImages, Retry, Timeouts, Transport, Usage,
+    MessagesRequest, Observer, OpenAiImages, OpenAiResponses, ResponsesRequest, Retry, Timeouts,
+    Transport, Usage,
 };
 use serde_json::{Value, json};
 
@@ -527,4 +528,91 @@ async fn an_answer_with_no_image_is_blocked() {
         .await
         .unwrap_err();
     assert_eq!(e.kind(), Some("no_image"));
+}
+
+#[tokio::test]
+async fn responses_send_schema_and_chain_over_http_and_retry() {
+    #[derive(serde::Deserialize)]
+    struct Nick {
+        nickname: String,
+    }
+    let (base, seen) = server(vec![
+        reply(
+            500,
+            &json!({"error": {"type": "server_error", "message": "x"}}),
+        ),
+        reply(
+            200,
+            &FakeReply::response_json(&json!({"nickname": "Zesty"})).body,
+        ),
+        reply(
+            400,
+            &json!({"error": {"type": "invalid_request_error", "message": "bad"}}),
+        ),
+    ])
+    .await;
+    let log = CallLog::new();
+    let c = OpenAiResponses::builder("sk-openai")
+        .base_url(&base)
+        .allow_loopback_http()
+        .organization("org-1")
+        .retry(fast_retry())
+        .observer(Arc::new(log.clone()))
+        .build()
+        .unwrap();
+    let schema = json!({"type": "object", "properties": {"nickname": {"type": "string"}},
+        "required": ["nickname"], "additionalProperties": false});
+    let r = c
+        .responses(
+            &ResponsesRequest::new("gpt-x", "a nickname, please")
+                .instructions("Be playful.")
+                .previous(Some("resp_0"))
+                .json_schema("nickname", schema)
+                .label("nickname")
+                .timeout(Duration::from_secs(5)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.json::<Nick>().unwrap().nickname, "Zesty");
+    assert_eq!(r.id.as_deref(), Some("resp_fake"));
+    let e = c
+        .responses(&ResponsesRequest::new("gpt-x", "again"))
+        .await
+        .unwrap_err();
+    assert_eq!(e.status(), Some(400));
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 3, "the 500 is retried, the 400 is not");
+    assert_eq!(seen[1].0, "/v1/responses");
+    assert_eq!(seen[1].1["authorization"], "Bearer sk-openai");
+    assert_eq!(seen[1].1["openai-organization"], "org-1");
+    assert_eq!(seen[1].2["previous_response_id"], "resp_0");
+    assert_eq!(seen[1].2["instructions"], "Be playful.");
+    assert_eq!(seen[1].2["text"]["format"]["name"], "nickname");
+    let records = log.records();
+    assert_eq!(records[0].attempts, 2);
+    assert_eq!(records[0].label.as_deref(), Some("nickname"));
+    assert_eq!(records[0].stop_reason.as_deref(), Some("completed"));
+    assert_eq!(records[0].usage.input_tokens, 1);
+    assert!(records[1].error.is_some());
+}
+
+#[tokio::test]
+async fn the_fake_answers_responses_and_refusals() {
+    let fake = Fake::new();
+    fake.push(FakeReply::response_text("Pop"))
+        .push(FakeReply::response_refusal("I can't help with that."));
+    let c = OpenAiResponses::fake(&fake);
+    let r = c
+        .responses(&ResponsesRequest::new("gpt-x", "Name a drink"))
+        .await
+        .unwrap();
+    assert_eq!((r.text(), r.model.as_deref()), ("Pop", Some("gpt-x")));
+    let r = c
+        .responses(&ResponsesRequest::new("gpt-x", "x"))
+        .await
+        .unwrap();
+    assert_eq!(r.refusal(), Some("I can't help with that."));
+    assert_eq!(r.text(), "");
+    assert_eq!(fake.last().unwrap().path, "/v1/responses");
 }
