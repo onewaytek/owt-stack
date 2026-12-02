@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.16.3](https://github.com/onewaytek/owt-stack/compare/v0.16.2...v0.16.3) (2026-12-02)
+
+
+### Features
+
+* **llm:** add owt-llm for Anthropic Messages, OpenAI text and images ([#411](https://github.com/onewaytek/owt-stack/issues/411)) ([194adda](https://github.com/onewaytek/owt-stack/commit/194adda02f05d56a098d451301da2fe0b9ec21a6))
+
+
+### Bug Fixes
+
+* **mail:** keep provider text and recipients out of error messages ([#413](https://github.com/onewaytek/owt-stack/issues/413)) ([5e57c29](https://github.com/onewaytek/owt-stack/commit/5e57c29eb7225a1d63d85ea1b7fd39310f1dfb05))
+
 ## [0.16.2](https://github.com/onewaytek/owt-stack/compare/v0.16.1...v0.16.2) (2026-12-02)
 
 
