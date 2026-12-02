@@ -166,6 +166,13 @@ sqlx-check: migrate
 # (.cargo/audit.toml), each with why. It compiles nothing, so `check` runs it before
 # anything that builds.
 #
+# An owt-stack ignore names its crate (`"RUSTSEC-...", # crate`) and applies to a
+# lockfile only when that crate is a dependency, direct or not, of an owt-stack package
+# in it (a `source` from the owt-stack repository): its reason is about the path
+# through owt-stack, so an app whose lockfile gains the crate some other way, or never
+# had it, gets the advisory. An ignore that names no crate applies nowhere. With the
+# owt-* crates patched to a local path (no `source`), none apply.
+#
 # No advisories against any tracked lockfile.
 audit:
     #!/usr/bin/env bash
@@ -178,15 +185,52 @@ audit:
         locks=$(find . -name Cargo.lock -not -path '*/target/*' -not -path '*/node_modules/*' | sed 's|^\./||' | sort)
     fi
     [ -n "$locks" ] || { echo "no tracked Cargo.lock to audit" >&2; exit 1; }
-    ignores=()
+    # "<id> <crate>" per owt-stack ignore; the crate is empty when the line names none.
+    base=
     if [ -f .cargo/owt-audit.toml ]; then
-        for id in $(sed -n 's/^[[:space:]]*"\(RUSTSEC-[0-9]\{4\}-[0-9]\{4\}\)",.*/\1/p' .cargo/owt-audit.toml); do
-            ignores+=(--ignore "$id")
-        done
+        base=$(sed -n 's/^[[:space:]]*"\(RUSTSEC-[0-9]\{4\}-[0-9]\{4\}\)",[[:space:]]*\(#[[:space:]]*\([A-Za-z0-9_-]*\)\)\{0,1\}.*/\1 \3/p' .cargo/owt-audit.toml)
     fi
+    # The packages a lockfile's owt-stack packages depend on, directly or not, one per
+    # line (a name stands for all its versions).
+    through_owt_stack() {
+        awk '
+            function flush() {
+                if (name == "") return
+                deps[name] = deps[name] " " list
+                if (src ~ /github\.com\/onewaytek\/owt-stack/) roots[name] = 1
+            }
+            /^\[\[package\]\]$/ { flush(); name = ""; src = ""; list = ""; inlist = 0; next }
+            /^name = "/ { name = $3; gsub(/"/, "", name); next }
+            /^source = "/ { src = $0; next }
+            /^dependencies = \[/ { inlist = 1; next }
+            inlist && /^\]/ { inlist = 0; next }
+            inlist { d = $1; gsub(/[",]/, "", d); list = list " " d; next }
+            END {
+                flush()
+                n = 0
+                for (r in roots) { queue[++n] = r; seen[r] = 1 }
+                for (i = 1; i <= n; i++) {
+                    k = split(deps[queue[i]], ds, " ")
+                    for (j = 1; j <= k; j++) {
+                        if (!(ds[j] in seen)) { seen[ds[j]] = 1; queue[++n] = ds[j] }
+                    }
+                }
+                for (i = 1; i <= n; i++) print queue[i]
+            }
+        ' "$1"
+    }
     status=0
     while IFS= read -r lock; do
-        echo "cargo audit --file $lock"
+        ignores=()
+        if [ -n "$base" ]; then
+            reached=$(through_owt_stack "$lock")
+            while read -r id crate; do
+                if [ -n "${crate:-}" ] && printf '%s\n' "$reached" | grep -qxF "$crate"; then
+                    ignores+=(--ignore "$id")
+                fi
+            done <<<"$base"
+        fi
+        echo "cargo audit --file $lock${ignores[@]+ ${ignores[*]}}"
         cargo audit --deny warnings --file "$lock" ${ignores[@]+"${ignores[@]}"} || status=1
     done <<<"$locks"
     exit "$status"

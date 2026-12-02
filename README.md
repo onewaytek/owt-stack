@@ -65,24 +65,24 @@ file as its docs), so an API change that breaks these instructions fails CI.
 <!-- x-release-please-start-version -->
 ```toml
 [dependencies]
-owt-web = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.1" }
-owt-runtime = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.1" }
+owt-web = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.2" }
+owt-runtime = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.2" }
 # As needed:
-owt-auth = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.1" }
-owt-bus = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.1" }
-owt-accounts = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.1" }
-owt-change = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.1" }
-owt-crypt = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.1" }
-owt-storage = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.1" }
-owt-audit = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.1" }
-owt-mail = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.1" }
-owt-llm = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.1" }
+owt-auth = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.2" }
+owt-bus = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.2" }
+owt-accounts = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.2" }
+owt-change = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.2" }
+owt-crypt = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.2" }
+owt-storage = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.2" }
+owt-audit = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.2" }
+owt-mail = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.2" }
+owt-llm = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.2" }
 
 # The app's own: static files, compression. Request logs are owt_web::trace's.
 tower-http = { version = "0.7", features = ["fs", "compression-gzip", "compression-br"] }
 
 [dev-dependencies]
-owt-test = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.1" }
+owt-test = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.2" }
 ```
 <!-- x-release-please-end -->
 
@@ -1378,6 +1378,9 @@ if !throttle.sign_in(ip, account) {
 // (`None`) costs a real check too, so timing does not tell which accounts exist.
 // A check that finds no permit within `password::DEFAULT_PERMIT_TIMEOUT` (5 s) fails
 // with `password::Busy`: answer 503 (`owt_web::Error::unavailable`), not a mismatch.
+// A stored hash asking for more than `password::MAX_M_COST` (64 MiB),
+// `MAX_T_COST` (8 passes) or `MAX_P_COST` (8 lanes) is never computed: it matches
+// nothing and costs only the decoy's check, so a hostile row cannot run a check away.
 let checked = match password::check_or_decoy(given, stored_hash).await {
     Ok(checked) => checked,
     Err(busy) => return Err(owt_web::Error::unavailable(busy.to_string()).into()),
@@ -1514,7 +1517,7 @@ only for passwords, throttles or `oauth` turns the feature off:
 
 <!-- x-release-please-start-version -->
 ```toml
-owt-auth = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.1", default-features = false }
+owt-auth = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.2", default-features = false }
 ```
 <!-- x-release-please-end -->
 
@@ -2714,7 +2717,7 @@ app that offers them turns it on:
 
 <!-- x-release-please-start-version -->
 ```toml
-owt-accounts = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.1", features = ["passkeys"] }
+owt-accounts = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.2", features = ["passkeys"] }
 ```
 <!-- x-release-please-end -->
 
@@ -5401,7 +5404,9 @@ use owt_test::{Client, fragment, golden::{Golden, Normalizer}};
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() {
 let app = Router::new().route("/", get(|| async { "<main id=\"m\"><p>Hi</p></main>" }));
-let browser = Client::new(app); // carries cookies between requests
+// Carries cookies between requests, and sends a body of known size with the
+// `Content-Length` a browser sends, so `owt_web::nul` and `Limits` read it.
+let browser = Client::new(app);
 let page = browser.get_page("/").await; // a page load: Sec-Fetch-Dest: document
 assert_eq!(page.status, 200);
 
@@ -5648,15 +5653,21 @@ the same way; everything else, comments included, is the template's.
 one app's slot, not a default to keep: every app that keeps them starts its jobs in the
 same minute and queues behind the others on the shared runners. Give each app a row of
 its own in an allocation the organization keeps (one table, every app's minutes for
-every caller), with a few minutes between apps and rc-nightly after the app's
-`release.yml`; keep each cron's hour and day fields (`*/6`, `7,19`, the weekly one's
+every caller), with a few minutes between apps (rc-nightly merges main into rc and
+needs no order against `release.yml`); keep each cron's hour and day fields (`*/6`, `7,19`, the weekly one's
 `* * 1`), so only the minute, and rc-nightly's and the weekly job's hour, move.
 An app that releases only by hand deletes `release.yml`'s two schedule lines (`schedule:`
 and its cron, both `# owt:app`) and keeps `workflow_dispatch`; an empty `schedule: []`
 is an invalid workflow on GitHub.
 
-`just audit` passes each id in `.cargo/owt-audit.toml` to cargo-audit beside the
-app's own `.cargo/audit.toml`, which keeps only the advisories of the app's own dependencies.
+`just audit` passes an id in `.cargo/owt-audit.toml` to cargo-audit, beside the app's
+own `.cargo/audit.toml`, only for a lockfile where the crate the id names
+(`"RUSTSEC-…", # crate`) is a dependency, direct or not, of an owt-stack package (one
+whose `source` is the owt-stack repository): each reason there is about the path
+through owt-stack. A crate the app gains some other way, or that its lockfile never
+had, gets the advisory, and the app's `.cargo/audit.toml` keeps only the advisories of
+its own dependencies, with its own reasons. With the owt-* crates patched to a local
+path (no `source`), none of owt-stack's ignores apply.
 An app's extra pre-push checks are executables in `.githooks/pre-push.d/` (below), not
 edits to the hook.
 
@@ -5671,14 +5682,22 @@ at one another app migrates: outside CI, the recipe refuses a server's shared
 then the database).
 **Hooks:** copy `templates/githooks/pre-push` to the app's `.githooks/pre-push` and run
 `just hooks` once per clone or worktree (`git config core.hooksPath .githooks`). Before
-every push it runs `cargo fmt --check` and lints each commit origin/main lacks by the
+every push it runs `cargo fmt --check` and lints each commit the push adds by the
 rules CI's commitlint applies (an allowed type, a lower-case subject unless it opens
 with a code identifier, a header of at most 120 characters), so what CI would refuse
 for either never leaves the machine. `git push --no-verify` skips it; `pre-push --lint`
 lints one message on stdin. Then it runs each executable file in
 `.githooks/pre-push.d/`, in name order, with the hook's arguments and the same ref
 lines on stdin; one that fails refuses the push (the rest still run). An app's own
-checks go there (`just doc`, a migration test), so the hook itself stays verbatim. This
+checks go there (`just doc`, a migration test), so the hook itself stays verbatim.
+The commits a push adds are, for each ref it updates, those between the remote's object
+and the local one (a push to `rc` never lints what `rc` already holds), and for a new
+ref those on no remote-tracking ref; run by hand, the current branch's commits on no
+remote-tracking ref. The `pre-push.d/` scripts start at the top of the work tree
+without the repository-scoped variables git exports to a hook (`GIT_DIR`,
+`GIT_INDEX_FILE`, `GIT_WORK_TREE` and the rest of `git rev-parse --local-env-vars`), so
+a script that builds a throwaway repository in a temporary directory (a lint's
+self-test) commits and configures there, never in the repository being pushed. This
 repository runs the same file from its own `.githooks/`, and `just ci-config` keeps the
 two copies identical and tests the lint and the extensions.
 
@@ -5844,7 +5863,7 @@ on:
         value: ${{ jobs.checks.outputs.code }}
 jobs:
   checks:
-    uses: onewaytek/owt-stack/.github/workflows/rust-ci.yml@<commit>  # v0.16.1
+    uses: onewaytek/owt-stack/.github/workflows/rust-ci.yml@<commit>  # v0.16.2
     with:
       check-command: just check
       skip-unbuilt: true     # a change of only docs or workflow pins skips the checks
@@ -5860,8 +5879,9 @@ jobs:
 <!-- x-release-please-end -->
 
 **What a reusable workflow is given is what it can leak.** A reusable workflow runs
-inside the app's job, so pass it the secrets it declares, by name, and never
-`secrets: inherit`, which hands it every secret the app holds; the same for
+inside the app's job, so pass it the secrets it declares, by name, and never call an
+owt-stack workflow with `secrets: inherit`, which hands it every secret the app holds
+(the app's own `ci.yml` is another matter, below); the same for
 `release.yml`, `promote-rc.yml`, `publish-rc.yml` and `requeue-rc.yml` below, which
 declare none and need only their job's token, and `image.yml`, which declares the
 sccache secret as `rust-ci.yml` does. And pin each `uses:` by
@@ -5874,8 +5894,9 @@ tag in the comment, moves the commit to the release after it and rewrites the co
 for an action and for a reusable workflow alike (this repository's own pins move that
 way, in its `fix(deps): bump …` pull requests). `Cargo.lock` and
 `package-lock.json` already pin the crates and the stylesheet to a commit. A workflow
-in the app's own repository (`ci.yml` called from `release.yml`) is the app's own
-code: `secrets: inherit` on that call is fine, and it passes the one secret on.
+in the app's own repository (`ci.yml` called from `pr.yml`, `rc.yml` and `release.yml`)
+is the app's own code: the templates call it with `secrets: inherit`, the intended
+pattern, and `ci.yml` passes `rust-ci.yml` the one secret by name.
 
 The checks run on the `arc-openshift-k8s` scale set unless the repository or
 organization variable `RUNS_ON` names other runners, as JSON (`"ubuntu-latest"`). A
@@ -5961,14 +5982,14 @@ jobs:
   release:
     needs: ci
     permissions: {contents: write, issues: write, pull-requests: write, actions: write}
-    uses: onewaytek/owt-stack/.github/workflows/release.yml@<commit>  # v0.16.1
+    uses: onewaytek/owt-stack/.github/workflows/release.yml@<commit>  # v0.16.2
   image:
     needs: release
     # IMAGE_BUILDS=off (a repository variable) pauses the image while Actions storage is
     # full: the version is tagged with no image, and nothing deploys it (see below).
     if: needs.release.outputs.version != '' && vars.IMAGE_BUILDS != 'off'
     permissions: {contents: read, packages: write, id-token: write}
-    uses: onewaytek/owt-stack/.github/workflows/image.yml@<commit>  # v0.16.1
+    uses: onewaytek/owt-stack/.github/workflows/image.yml@<commit>  # v0.16.2
     with: {version: "${{ needs.release.outputs.version }}", bin: myapp}  # see "Image"
     secrets: {SCCACHE_REDIS_PASSWORD: "${{ secrets.SCCACHE_REDIS_PASSWORD }}"}
 ```
@@ -6011,12 +6032,12 @@ jobs:
   on:
     workflow_dispatch:
       inputs:
-        version: {description: "The released version (0.16.1, v0.2.0-rc.1)", required: true}
+        version: {description: "The released version (0.16.2, v0.2.0-rc.1)", required: true}
         floating-tags: {description: "Also move the channel's floating tags", type: boolean, default: false}
   jobs:
     image:
       permissions: {contents: read, packages: write, id-token: write}
-      uses: onewaytek/owt-stack/.github/workflows/image.yml@<commit>  # v0.16.1
+      uses: onewaytek/owt-stack/.github/workflows/image.yml@<commit>  # v0.16.2
       with: {version: "${{ inputs.version }}", floating-tags: "${{ inputs.floating-tags }}", bin: myapp}
       secrets: {SCCACHE_REDIS_PASSWORD: "${{ secrets.SCCACHE_REDIS_PASSWORD }}"}
   ```
@@ -6218,7 +6239,7 @@ jobs:
   commits:   # the title and every commit follow Conventional Commits (release.yml reads
     permissions: {contents: read, pull-requests: read}  # them); one check, "commits / commits",
     concurrency: {group: "pr-commits-${{ github.event.pull_request.number }}", cancel-in-progress: true}
-    uses: onewaytek/owt-stack/.github/workflows/conventional-commits.yml@<commit>  # v0.16.1
+    uses: onewaytek/owt-stack/.github/workflows/conventional-commits.yml@<commit>  # v0.16.2
     # with: {title: false}   # an app that checks titles another way: the commit lint alone
     # outputs: `commits` ("true" when every commit passed) and `title`; a promotion that
     # waits on the commits but not the title has `needs: [ci, commits]` and `if: ${{ !cancelled()
@@ -6239,7 +6260,7 @@ jobs:
     needs: rc
     if: always() && github.event.pull_request.head.repo.full_name == github.repository
     permissions: {actions: write, contents: read, pull-requests: read}
-    uses: onewaytek/owt-stack/.github/workflows/requeue-rc.yml@<commit>  # v0.16.1
+    uses: onewaytek/owt-stack/.github/workflows/requeue-rc.yml@<commit>  # v0.16.2
     with: {workflow: pr.yml, job: rc}  # this file, and the job holding the group
 # rc.yml
 on:
@@ -6252,12 +6273,12 @@ on:
 jobs:
   candidate:
     permissions: {contents: write, actions: write, pull-requests: write}
-    uses: onewaytek/owt-stack/.github/workflows/promote-rc.yml@<commit>  # v0.16.1
+    uses: onewaytek/owt-stack/.github/workflows/promote-rc.yml@<commit>  # v0.16.2
     with: {source: "${{ inputs.source }}", pr: "${{ inputs.pr }}", candidate: true}
   check-rc:
     needs: candidate
     if: needs.candidate.outputs.changed == 'true'
-    uses: onewaytek/owt-stack/.github/workflows/rust-ci.yml@<commit>  # v0.16.1
+    uses: onewaytek/owt-stack/.github/workflows/rust-ci.yml@<commit>  # v0.16.2
     with: {ref: "${{ needs.candidate.outputs.sha }}", database: myapp}  # as the app's CI
     # with skip-unbuilt: also diff-base: "${{ needs.candidate.outputs.base }}"
     secrets: {SCCACHE_REDIS_PASSWORD: "${{ secrets.SCCACHE_REDIS_PASSWORD }}"}
@@ -6265,7 +6286,7 @@ jobs:
     needs: [candidate, check-rc]
     # id-token signs the record of the checked commit (`gate`)
     permissions: {contents: write, actions: write, id-token: write}
-    uses: onewaytek/owt-stack/.github/workflows/publish-rc.yml@<commit>  # v0.16.1
+    uses: onewaytek/owt-stack/.github/workflows/publish-rc.yml@<commit>  # v0.16.2
     with:
       sha: "${{ needs.candidate.outputs.sha }}"
       base: "${{ needs.candidate.outputs.base }}"
@@ -6278,7 +6299,7 @@ jobs:
     needs: release
     if: github.ref_name == 'main'
     permissions: {contents: write, actions: write, pull-requests: write}
-    uses: onewaytek/owt-stack/.github/workflows/promote-rc.yml@<commit>  # v0.16.1
+    uses: onewaytek/owt-stack/.github/workflows/promote-rc.yml@<commit>  # v0.16.2
     with: {source: main}
 ```
 <!-- x-release-please-end -->
@@ -6575,7 +6596,7 @@ jobs:
   image:
     if: vars.IMAGE_BUILDS != 'off'   # paused with the release's image job
     permissions: {contents: read}
-    uses: onewaytek/owt-stack/.github/workflows/image-check.yml@<commit>  # v0.16.1
+    uses: onewaytek/owt-stack/.github/workflows/image-check.yml@<commit>  # v0.16.2
     with: {bin: myapp}   # as the release's image job
     secrets: {SCCACHE_REDIS_PASSWORD: "${{ secrets.SCCACHE_REDIS_PASSWORD }}"}
 ```
@@ -6638,7 +6659,7 @@ jobs:
   artifacts:
     if: github.event_name == 'workflow_run' || github.event.schedule == '41 */6 * * *'
     permissions: {actions: write}
-    uses: onewaytek/owt-stack/.github/workflows/actions-cleanup.yml@<commit>  # v0.16.1
+    uses: onewaytek/owt-stack/.github/workflows/actions-cleanup.yml@<commit>  # v0.16.2
     with:
       run-id: ${{ github.event.workflow_run.id || '' }}
   ghcr:   # a dry run: read-only, and the only one a pull request or the schedule runs
@@ -6647,14 +6668,14 @@ jobs:
       || github.event.schedule == '17 5 * * 1'
       || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
     permissions: {contents: read, packages: read}
-    uses: onewaytek/owt-stack/.github/workflows/ghcr-prune.yml@<commit>  # v0.16.1
+    uses: onewaytek/owt-stack/.github/workflows/ghcr-prune.yml@<commit>  # v0.16.2
     secrets:
       DEPLOY_APP_CLIENT_ID: ${{ secrets.DEPLOY_APP_CLIENT_ID }}
       DEPLOY_APP_KEY: ${{ secrets.DEPLOY_APP_KEY }}
   ghcr-delete:   # the only job holding packages: write
     if: github.event_name == 'workflow_dispatch' && inputs.delete
     permissions: {contents: read, packages: write}
-    uses: onewaytek/owt-stack/.github/workflows/ghcr-prune.yml@<commit>  # v0.16.1
+    uses: onewaytek/owt-stack/.github/workflows/ghcr-prune.yml@<commit>  # v0.16.2
     with:
       delete: true
     secrets:
@@ -7301,7 +7322,7 @@ the exporter's port to Prometheus alone.
 
 <!-- x-release-please-start-version -->
 ```json
-"devDependencies": { "@onewaytek/owt-stack": "github:onewaytek/owt-stack#v0.16.1" }
+"devDependencies": { "@onewaytek/owt-stack": "github:onewaytek/owt-stack#v0.16.2" }
 ```
 <!-- x-release-please-end -->
 
@@ -7709,6 +7730,24 @@ The router example under "Wiring an app" composes the layers; beyond it:
       .directive("img-src", "'self' data: https://cdn.example")
       .static_policy();
   ```
+
+## Upgrading from 0.16.1
+
+- **Re-vendor** `.githooks/pre-push`, `owt.just` and `.cargo/owt-audit.toml` (the drift
+  check compares them with the release). The hook lints only the commits each push
+  adds, and runs `pre-push.d/` without git's `GIT_DIR`, `GIT_INDEX_FILE` and the rest.
+  `housekeeping.yml`'s `workflow_run` list is an `# owt:app` line: an app adds its own
+  workflows there (`Image check`).
+- **`owt_test::Client` sends `Content-Length`** with a body of known size (every
+  `post_form`), as a browser does, so `owt_web::nul` now answers 400 to a test form
+  with a NUL character, where the handler answered before. A test that posts a NUL
+  through `post_form` and expects the handler's answer expects the 400 (or drops the
+  NUL); one that needs the old framing builds its request with `Transfer-Encoding:
+  chunked` and calls `send`.
+- **owt-stack's audit ignores apply by crate**: one applies only where its crate
+  reaches the lockfile through an owt-stack package. An app whose lockfile has `rsa`,
+  `chrono`, `humantime` or another listed crate only through its own dependencies
+  keeps (or adds) that advisory in its own `.cargo/audit.toml`, with its reason.
 
 ## Upgrading from 0.16.0
 

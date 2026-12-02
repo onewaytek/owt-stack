@@ -2,9 +2,10 @@
 #
 # These are the advisories that arrive through the owt-* crates. Apps vendor this file
 # verbatim as .cargo/owt-audit.toml (templates/owt-audit.toml, kept identical by
-# `just ci-config`), and owt.just's `audit` passes each id to cargo-audit beside the
-# app's own .cargo/audit.toml; one whose crate is not in an app's lockfile changes
-# nothing there.
+# `just ci-config`), and owt.just's `audit` passes an id to cargo-audit, beside the
+# app's own .cargo/audit.toml, only for a lockfile where the crate named after it
+# (`"RUSTSEC-...", # crate`) is a dependency of an owt-stack package. Every id names
+# its crate (`just ci-config` refuses one that does not).
 
 [advisories]
 ignore = [
@@ -18,7 +19,7 @@ ignore = [
     # paths only verify signatures, a public-key operation. (The test suite signs
     # with a throwaway key.) Lifts when jsonwebtoken and webauthn-rs move to rsa
     # >=0.10.0.
-    "RUSTSEC-2023-0071",
+    "RUSTSEC-2023-0071", # rsa
 
     # crypto-bigint 0.5: secret-dependent branches in arithmetic meant to be
     # constant-time; fixed only in 0.7.6. It arrives the same way, through
@@ -26,7 +27,7 @@ ignore = [
     # ES256/ES384 verification computes on public values only: the signature, the
     # key and the message. Lifts when a jsonwebtoken release moves to
     # elliptic-curve 0.14.
-    "RUSTSEC-2026-0387",
+    "RUSTSEC-2026-0387", # crypto-bigint
 
     # curve25519-dalek 4: a wrong result from scalar multiplication in the AVX-512
     # (IFMA) backend; fixed in 5.1.0. It arrives the same way, through jsonwebtoken's
@@ -34,13 +35,13 @@ ignore = [
     # backend is built only on a nightly compiler: owt-stack and its apps build with
     # the stable toolchain rust-toolchain.toml pins, which selects the serial or AVX2
     # backend. Lifts when a jsonwebtoken release moves to ed25519-dalek 3.
-    "RUSTSEC-2026-0620",
+    "RUSTSEC-2026-0620", # curve25519-dalek
 
     # basic-toml: unmaintained. It arrives through askama_derive, a proc-macro that
     # reads the crate's own askama.toml at compile time; nothing links it into a
     # built artifact and it never sees runtime or untrusted input. Lifts when an
     # askama release drops the dependency.
-    "RUSTSEC-2026-0374",
+    "RUSTSEC-2026-0374", # basic-toml
 
     # libsqlite3-sys 0.37: the bundled C SQLite carries CVE-2026-119375; fixed in
     # 0.39. Cargo resolves the lockfile with every optional dependency of the graph,
@@ -49,13 +50,13 @@ ignore = [
     # feature: `cargo tree -i libsqlite3-sys --target all` prints nothing, and
     # nothing compiles or links it. sqlx-sqlite 0.9.0 caps it at <0.38, so no
     # lockfile update can move it. Lifts when an sqlx release accepts 0.39.
-    "RUSTSEC-2026-0459",
+    "RUSTSEC-2026-0459", # libsqlite3-sys
 
     # chrono, humantime: unmaintained (informational only; no known vulnerability and
     # no patched release). Both arrive through object_store 0.14, behind owt-storage,
     # which depends on them unconditionally; no owt-stack crate uses either directly,
     # and no semver-compatible object_store release drops them. Lifts when
     # object_store moves to jiff or time.
-    "RUSTSEC-2026-0543",
-    "RUSTSEC-2026-0542",
+    "RUSTSEC-2026-0543", # chrono
+    "RUSTSEC-2026-0542", # humantime
 ]

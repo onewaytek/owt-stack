@@ -23,6 +23,12 @@
 //!
 //! When [`hash`]'s parameters are raised, [`needs_rehash`] says which stored hashes are
 //! weaker: the app stores a fresh [`hash`] after the next successful check.
+//!
+//! A stored hash names its own cost, so a hostile or corrupted row could ask for hours
+//! of CPU or gigabytes of memory per check. One whose memory, iterations or lanes
+//! exceed [`MAX_M_COST`], [`MAX_T_COST`] or [`MAX_P_COST`] is not computed: it matches
+//! nothing, [`usable`] calls it unusable (so a sign-in against it costs the decoy's
+//! check), and the first one seen is logged at WARN.
 
 use argon2::Argon2;
 use argon2::password_hash::phc::PasswordHash;
@@ -47,6 +53,19 @@ pub const MAX_DEFAULT_CONCURRENCY: usize = 8;
 /// milliseconds, a recovery code's for a few hundred), short enough that a saturated
 /// pod answers 503 well inside a request's deadline instead of letting the queue grow.
 pub const DEFAULT_PERMIT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The most memory, in KiB, a stored hash may ask for: 64 MiB, a little over three
+/// times what [`hash`] uses (19 MiB), and RFC 9106's second recommended setting. With
+/// [`MAX_DEFAULT_CONCURRENCY`] checks at once that is 512 MiB at the worst.
+pub const MAX_M_COST: u32 = 64 * 1024;
+
+/// The most passes a stored hash may ask for: 8, four times what [`hash`] uses (2).
+/// At [`MAX_M_COST`] such a check is about thirteen times today's, well under a second.
+pub const MAX_T_COST: u32 = 8;
+
+/// The most lanes a stored hash may ask for: 8 ([`hash`] uses 1; RFC 9106 suggests 4).
+/// Lanes divide the memory rather than add to it, but each is a separate pass.
+pub const MAX_P_COST: u32 = 8;
 
 static PERMITS: OnceLock<Semaphore> = OnceLock::new();
 static PERMIT_TIMEOUT: OnceLock<Duration> = OnceLock::new();
@@ -186,10 +205,37 @@ fn check_blocking(password: &str, stored: &str) -> Check {
 
 fn verify_blocking(password: &str, stored: &str) -> bool {
     PasswordHash::new(stored).is_ok_and(|parsed| {
-        Argon2::default()
-            .verify_password(password.as_bytes(), &parsed)
-            .is_ok()
+        within_ceilings(&parsed)
+            && Argon2::default()
+                .verify_password(password.as_bytes(), &parsed)
+                .is_ok()
     })
+}
+
+/// Whether `parsed`'s parameters (absent ones take Argon2's defaults) stay within
+/// [`MAX_M_COST`], [`MAX_T_COST`] and [`MAX_P_COST`]. A hash outside them is never
+/// computed; the first one seen is logged at WARN, without the hash.
+fn within_ceilings(parsed: &PasswordHash) -> bool {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    let Ok(params) = argon2::Params::try_from(parsed) else {
+        // Argon2 refuses these itself, before any work.
+        return true;
+    };
+    let within = params.m_cost() <= MAX_M_COST
+        && params.t_cost() <= MAX_T_COST
+        && params.p_cost() <= MAX_P_COST;
+    if !within {
+        WARNED.call_once(|| {
+            tracing::warn!(
+                m_cost = params.m_cost(),
+                t_cost = params.t_cost(),
+                p_cost = params.p_cost(),
+                "a stored password hash asks for more than the cost ceilings; it matches \
+                 nothing (further ones are not logged)"
+            );
+        });
+    }
+    within
 }
 
 /// A hash nothing matches, made once with today's parameters, so a check against it
@@ -270,18 +316,20 @@ pub(crate) async fn find_matching(
 }
 
 /// Whether `stored` is a hash [`verify`] can check: an Argon2 PHC string with an
-/// output and parameters Argon2 takes. Anything else (empty, a legacy format, a salt
-/// with no hash) opens nothing.
+/// output and parameters Argon2 takes, within [`MAX_M_COST`], [`MAX_T_COST`] and
+/// [`MAX_P_COST`]. Anything else (empty, a legacy format, a salt with no hash, a cost
+/// past a ceiling) opens nothing.
 #[must_use]
 pub fn usable(stored: &str) -> bool {
     stored.starts_with("$argon2")
-        && PasswordHash::new(stored)
-            .is_ok_and(|h| h.hash.is_some() && argon2::Params::try_from(&h).is_ok())
+        && PasswordHash::new(stored).is_ok_and(|h| {
+            h.hash.is_some() && argon2::Params::try_from(&h).is_ok() && within_ceilings(&h)
+        })
 }
 
-/// `stored` is not an Argon2id hash at least as strong as [`hash`] makes today: rehash
-/// after the next successful check. This is what raises old hashes when the
-/// parameters are raised.
+/// `stored` is not an Argon2id hash at least as strong as [`hash`] makes today, or is
+/// past a cost ceiling: rehash after the next successful check. This is what raises old
+/// hashes when the parameters are raised.
 #[must_use]
 pub fn needs_rehash(stored: &str) -> bool {
     let Ok(parsed) = PasswordHash::new(stored) else {
@@ -292,6 +340,7 @@ pub fn needs_rehash(stored: &str) -> bool {
     };
     let now = argon2::Params::default();
     !stored.starts_with("$argon2id$")
+        || !within_ceilings(&parsed)
         || parsed.version != Some(argon2::Version::V0x13.into())
         || params.m_cost() < now.m_cost()
         || params.t_cost() < now.t_cost()
@@ -543,6 +592,31 @@ mod tests {
         );
         drop(held);
         assert!(acquire(&semaphore, Duration::from_millis(50)).await.is_ok());
+    }
+
+    /// The hash proptest found running for minutes (462 passes over 51 MiB): refused
+    /// unrun, like every cost past a ceiling in any one dimension.
+    #[tokio::test]
+    async fn a_hash_past_a_cost_ceiling_is_not_computed() {
+        let found = "$argon2id$v=19$m=52234,t=462,p=1$M+BUH+l+Vd88vxioMwi8Rk+KA9Acr7zxBNfVo47v\
+                     $17/X8+9WD8+bEFL5Na+y+QR+3Ak";
+        let parsed = PasswordHash::new(found).unwrap();
+        assert!(!within_ceilings(&parsed));
+        assert!(!usable(found) && needs_rehash(found));
+        assert!(!verify("^1\u{1da9d}]\u{23a}\u{1ee64}", found).await.unwrap());
+
+        let tail = "c29tZXNhbHRzb21lc2FsdA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let with = |m: u32, t: u32, p: u32| format!("$argon2id$v=19$m={m},t={t},p={p}${tail}");
+        let ok = |s: &str| within_ceilings(&PasswordHash::new(s).unwrap());
+        assert!(ok(&with(MAX_M_COST, MAX_T_COST, MAX_P_COST)));
+        assert!(!ok(&with(MAX_M_COST + 1, 2, 1)));
+        assert!(!ok(&with(19456, MAX_T_COST + 1, 1)));
+        assert!(!ok(&with(19456, 2, MAX_P_COST + 1)));
+        assert!(!ok(&with(u32::MAX, u32::MAX, 1)));
+        // Today's parameters are well inside, with room to raise them.
+        let now = argon2::Params::default();
+        assert!(now.m_cost() * 3 <= MAX_M_COST && now.t_cost() * 4 <= MAX_T_COST);
+        assert!(usable(&hash("x").await.unwrap()));
     }
 
     #[test]
