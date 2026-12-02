@@ -1376,6 +1376,9 @@ if !throttle.sign_in(ip, account) {
 // (`None`) costs a real check too, so timing does not tell which accounts exist.
 // A check that finds no permit within `password::DEFAULT_PERMIT_TIMEOUT` (5 s) fails
 // with `password::Busy`: answer 503 (`owt_web::Error::unavailable`), not a mismatch.
+// A stored hash asking for more than `password::MAX_M_COST` (64 MiB),
+// `MAX_T_COST` (8 passes) or `MAX_P_COST` (8 lanes) is never computed: it matches
+// nothing and costs only the decoy's check, so a hostile row cannot run a check away.
 let checked = match password::check_or_decoy(given, stored_hash).await {
     Ok(checked) => checked,
     Err(busy) => return Err(owt_web::Error::unavailable(busy.to_string()).into()),
