@@ -7,7 +7,7 @@
 name: Release
 
 on:
-  schedule:
+  schedule: # owt:app
     - cron: "30 0 * * *" # owt:app
   workflow_dispatch:
 

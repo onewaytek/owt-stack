@@ -5431,6 +5431,9 @@ its own in an allocation the organization keeps (one table, every app's minutes 
 every caller), with a few minutes between apps and rc-nightly after the app's
 `release.yml`; keep each cron's hour and day fields (`*/6`, `7,19`, the weekly one's
 `* * 1`), so only the minute, and rc-nightly's and the weekly job's hour, move.
+An app that releases only by hand deletes `release.yml`'s two schedule lines (`schedule:`
+and its cron, both `# owt:app`) and keeps `workflow_dispatch`; an empty `schedule: []`
+is an invalid workflow on GitHub.
 
 `just audit` passes each id in `.cargo/owt-audit.toml` to cargo-audit beside the
 app's own `.cargo/audit.toml`, which keeps only the advisories of the app's own dependencies.
