@@ -487,6 +487,7 @@ mod tests {
         Some(PgConnectOptions::from_str(&url).unwrap())
     }
 
+    #[cfg(target_os = "linux")]
     async fn role_count(conn: &mut PgConnection, name: &str) -> i64 {
         sqlx::query_scalar("SELECT count(*) FROM pg_roles WHERE rolname = $1")
             .bind(name)
