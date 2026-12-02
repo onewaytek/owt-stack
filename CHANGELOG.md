@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.16.2](https://github.com/onewaytek/owt-stack/compare/v0.16.1...v0.16.2) (2026-12-02)
+
+
+### Bug Fixes
+
+* **auth:** refuse stored password hashes past cost ceilings unrun ([#412](https://github.com/onewaytek/owt-stack/issues/412)) ([5a2aa00](https://github.com/onewaytek/owt-stack/commit/5a2aa007701bcee4a09d9c396d082ef644720739))
+* pre-push lint range and pre-push.d isolation, test Content-Length, crate-scoped audit ignores ([#409](https://github.com/onewaytek/owt-stack/issues/409)) ([1865a88](https://github.com/onewaytek/owt-stack/commit/1865a886e9daabc013f55004f2e75c6486c5bb6a))
+
 ## [0.16.1](https://github.com/onewaytek/owt-stack/compare/v0.16.0...v0.16.1) (2026-12-02)
 
 
