@@ -7,8 +7,9 @@ use futures::future::BoxFuture;
 use crate::{Email, Error, Mailer};
 
 /// Keeps every message in memory and delivers nothing: tests, CI, a workstation.
-/// Clones share one list. It logs each message's subject; [`Outbox::logging_text`]
-/// logs the text too, so a sign-in link can be read from a workstation's log.
+/// Clones share one list. It logs each message's subject, never its recipient or
+/// text. [`Outbox::logging_text`] logs the text too, so a sign-in link can be read
+/// from a workstation's log: opt-in, and never in production.
 #[derive(Clone, Default)]
 pub struct Outbox {
     sent: Arc<Mutex<Vec<Email>>>,
@@ -16,7 +17,15 @@ pub struct Outbox {
 }
 
 impl Outbox {
-    /// Also log each message's text (never in production: it carries links).
+    /// Also log each message's text, at INFO.
+    ///
+    /// **Never in production, nor anywhere real people get mail.** The text carries
+    /// sign-in and invitation links, which are credentials while they last, and
+    /// whatever personal data the app put in the message; logging it hands both to
+    /// everyone who can read the logs. It is for a workstation or CI reading its
+    /// own links back. [`crate::Unconfigured::Outbox`] turns it on, so the same rule
+    /// applies there; a production deployment that sends sign-in links refuses to
+    /// start without delivery (see [`crate::Mail::delivers`]).
     #[must_use]
     pub fn logging_text(mut self) -> Self {
         self.log_text = true;
@@ -98,7 +107,9 @@ impl Mailer for Failing {
         Box::pin(async {
             Err(Error::Rejected {
                 provider: "test",
-                reason: "the sender domain is not verified".into(),
+                status: None,
+                code: Some("MessageRejected".into()),
+                text: crate::ProviderText::new("the sender domain is not verified"),
             })
         })
     }
@@ -143,7 +154,14 @@ mod tests {
             .send(&Email::new("a@example.com", "s", "t"))
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("not verified"));
+        assert_eq!(
+            err.to_string(),
+            "test refused the message (MessageRejected)"
+        );
+        assert_eq!(
+            err.provider_text(),
+            Some("the sender domain is not verified")
+        );
         assert!(mail.delivers());
     }
 }

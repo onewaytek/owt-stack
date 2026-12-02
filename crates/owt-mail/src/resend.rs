@@ -63,7 +63,7 @@ impl Mailer for Resend {
             }
             let unreachable = |e: reqwest::Error| Error::Unreachable {
                 provider: "resend",
-                source: Box::new(e.without_url()),
+                source: Box::new(crate::Masked::of(&e.without_url())),
             };
             let response = self
                 .http
@@ -78,10 +78,7 @@ impl Mailer for Resend {
                 return Ok(());
             }
             let text = response.text().await.unwrap_or_default();
-            Err(Error::Rejected {
-                provider: "resend",
-                reason: format!("{status}: {}", crate::refusal(&text)),
-            })
+            Err(crate::http_refusal("resend", status.as_u16(), None, &text))
         })
     }
 

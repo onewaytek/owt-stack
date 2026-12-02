@@ -123,16 +123,26 @@ pub enum Error {
     /// [`Allowlisted`] refused the recipient.
     #[error("this deployment does not send email to that address")]
     Refused,
-    /// The provider answered, and refused the message. `reason` is its own words,
-    /// at most 300 characters, never the credentials.
-    #[error("{provider} refused the message: {reason}")]
+    /// The provider answered, and refused the message. Its text and `Debug` carry the
+    /// status and the provider's error code, never the provider's own words, which
+    /// often repeat the recipient's address: `smtp refused the message (550 5.1.1)`.
+    /// [`Error::provider_text`] has those words, addresses masked, for an operator.
+    #[error("{provider} refused the message{}", rejection(*.status, .code.as_deref()))]
     Rejected {
         /// `smtp`, `resend`, `ses` or `test`.
         provider: &'static str,
-        /// What the provider said.
-        reason: String,
+        /// The HTTP status, or the SMTP reply code.
+        status: Option<u16>,
+        /// The provider's machine error code: SES's error type (`MessageRejected`),
+        /// Resend's error name (`validation_error`), an SMTP enhanced status
+        /// (`5.1.1`). The crate's transports set it through [`error_code`], so it
+        /// never holds free text.
+        code: Option<String>,
+        /// What the provider said, addresses masked; `Debug` shows `[redacted]`.
+        text: ProviderText,
     },
-    /// The provider could not be reached, or did not answer in time.
+    /// The provider could not be reached, or did not answer in time. The source is
+    /// the transport's error with any email address masked.
     #[error("{provider} could not be reached: {source}")]
     Unreachable {
         /// `smtp`, `resend` or `ses`.
@@ -179,7 +189,8 @@ pub enum Unconfigured {
     /// No mail: [`Mail::send`] answers [`Delivery::NotConfigured`].
     Off,
     /// The [`Outbox`], logging each message's text so a workstation reads its
-    /// sign-in links from the log. Not for production, where it would log them.
+    /// sign-in links from the log ([`Outbox::logging_text`]). **Never in
+    /// production**: it would write live sign-in links and personal data to the log.
     Outbox,
 }
 
@@ -331,19 +342,168 @@ impl Mail {
     }
 }
 
-/// The reason in a provider's error answer: its `message` field, else the body,
-/// trimmed and at most 300 characters.
-pub(crate) fn refusal(body: &str) -> String {
-    let message = serde_json::from_str::<serde_json::Value>(body)
-        .ok()
-        .and_then(|v| {
-            v.get("message")
-                .or_else(|| v.get("Message"))?
-                .as_str()
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(|| body.trim().to_owned());
-    message.chars().take(300).collect()
+impl Error {
+    /// The provider's own words for a [`Error::Rejected`], every email address in
+    /// them masked as `[address]` and at most 300 characters; `None` for any other
+    /// error or a provider that said nothing.
+    ///
+    /// For an operator debugging a refusal by hand. Apps must not log it: masking is
+    /// best effort (an address the provider spells out of the usual form survives),
+    /// and the text may name other personal data. Log the error itself, whose text
+    /// is the status and the provider's code only.
+    #[must_use]
+    pub fn provider_text(&self) -> Option<&str> {
+        match self {
+            Self::Rejected { text, .. } => text.masked(),
+            _ => None,
+        }
+    }
+}
+
+/// `(550 5.1.1)`, `(403 validation_error)`, `(403)` or nothing.
+fn rejection(status: Option<u16>, code: Option<&str>) -> String {
+    match (status, code) {
+        (Some(status), Some(code)) => format!(" ({status} {code})"),
+        (Some(status), None) => format!(" ({status})"),
+        (None, Some(code)) => format!(" ({code})"),
+        (None, None) => String::new(),
+    }
+}
+
+/// A provider's machine error code, or `None` when `raw` is not one: at most 64
+/// characters of `[A-Za-z0-9._-]`, so no free text (or address) passes as a code.
+/// An AWS type's namespace (`com.amazonaws.sesv2#MessageRejected`) and a header's
+/// trailing URL (`MessageRejected:http://…`) are dropped first.
+#[must_use]
+pub fn error_code(raw: &str) -> Option<String> {
+    let raw = raw.split(':').next().unwrap_or_default();
+    let raw = raw.rsplit('#').next().unwrap_or_default().trim();
+    let valid = !raw.is_empty()
+        && raw.len() <= 64
+        && raw
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    valid.then(|| raw.to_owned())
+}
+
+/// A provider's own words in a refusal, held with every email address masked.
+/// `Debug` shows `[redacted]`, so a derived `Debug` around it leaks nothing;
+/// [`ProviderText::masked`] reads it.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ProviderText(Option<String>);
+
+impl ProviderText {
+    /// `raw` with every email address masked as `[address]`, then trimmed and
+    /// clipped to 300 characters; an empty text is none.
+    #[must_use]
+    pub fn new(raw: &str) -> Self {
+        let masked: String = mask_addresses(raw.trim()).chars().take(300).collect();
+        Self((!masked.is_empty()).then_some(masked))
+    }
+
+    /// The masked text. Not for logs: see [`Error::provider_text`].
+    #[must_use]
+    pub fn masked(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
+}
+
+impl std::fmt::Debug for ProviderText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(_) => f.write_str("ProviderText([redacted])"),
+            None => f.write_str("ProviderText(None)"),
+        }
+    }
+}
+
+/// `text` with each run of address characters that holds an `@` (or `%40`)
+/// replaced by `[address]`: `<ana@example.com>` becomes `<[address]>`. A quoted
+/// string is part of the run whatever it holds, so `"Ana B"@example.com` goes whole
+/// (and an unclosed quote masks more, never less).
+pub(crate) fn mask_addresses(text: &str) -> String {
+    fn address_char(c: char) -> bool {
+        c.is_alphanumeric() || "._%+-'!#$&*/=?^`{|}~@\"".contains(c)
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut run = String::new();
+    let flush = |run: &mut String, out: &mut String| {
+        if run.contains('@') || run.to_ascii_lowercase().contains("%40") {
+            out.push_str("[address]");
+        } else {
+            out.push_str(run);
+        }
+        run.clear();
+    };
+    let mut quoted = false;
+    for c in text.chars() {
+        if c == '"' {
+            quoted = !quoted;
+        }
+        if quoted || address_char(c) {
+            run.push(c);
+        } else {
+            flush(&mut run, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut run, &mut out);
+    out
+}
+
+/// A transport's error as text with every email address masked, kept as the
+/// source of an [`Error::Unreachable`] in place of an error whose text or `Debug`
+/// might quote a server's reply.
+#[derive(Debug)]
+pub(crate) struct Masked(pub(crate) String);
+
+impl Masked {
+    pub(crate) fn of(e: &dyn std::error::Error) -> Self {
+        let mut text = e.to_string();
+        let mut source = e.source();
+        while let Some(e) = source {
+            text.push_str(": ");
+            text.push_str(&e.to_string());
+            source = e.source();
+        }
+        Self(mask_addresses(&text))
+    }
+}
+
+impl std::fmt::Display for Masked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Masked {}
+
+/// An HTTP provider's refusal: the status, the error code from `code_header` (SES's
+/// `x-amzn-ErrorType`) or the body's `name`, `__type`, `code` or `Code`, and the
+/// body's `message` (else the body) as masked text.
+pub(crate) fn http_refusal(
+    provider: &'static str,
+    status: u16,
+    code_header: Option<&str>,
+    body: &str,
+) -> Error {
+    let json = serde_json::from_str::<serde_json::Value>(body).ok();
+    let field = |names: &[&str]| {
+        let json = json.as_ref()?;
+        names
+            .iter()
+            .find_map(|n| json.get(*n)?.as_str().map(str::to_owned))
+    };
+    let code = code_header
+        .and_then(error_code)
+        .or_else(|| field(&["name", "__type", "code", "Code"]).and_then(|c| error_code(&c)));
+    let text = field(&["message", "Message"]).unwrap_or_else(|| body.to_owned());
+    Error::Rejected {
+        provider,
+        status: Some(status),
+        code,
+        text: ProviderText::new(&text),
+    }
 }
 
 /// An HTTP provider's endpoint: `https://`, or `http://` to a loopback host (a fake
@@ -508,17 +668,55 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_is_the_providers_message_clipped() {
-        assert_eq!(
-            refusal(r#"{"statusCode":403,"message":"The example.com domain is not verified."}"#),
-            "The example.com domain is not verified."
+    fn a_refusal_shows_status_and_code_and_masks_the_text() {
+        let err = http_refusal(
+            "ses",
+            400,
+            Some("MessageRejected:http://internal.amazon.com/coral/com.amazonaws.sesv2/"),
+            r#"{"message":"Email address is not verified: ana.b+x@example.com"}"#,
         );
         assert_eq!(
-            refusal(r#"{"Message":"Email address is not verified."}"#),
-            "Email address is not verified."
+            err.to_string(),
+            "ses refused the message (400 MessageRejected)"
         );
-        assert_eq!(refusal(" bad gateway \n"), "bad gateway");
-        assert_eq!(refusal(&"x".repeat(500)).len(), 300);
+        assert_eq!(
+            err.provider_text(),
+            Some("Email address is not verified: [address]")
+        );
+        let err = http_refusal("resend", 403, None, r#"{"name":"validation_error"}"#);
+        assert_eq!(
+            err.to_string(),
+            "resend refused the message (403 validation_error)"
+        );
+        let err = http_refusal("ses", 502, None, " bad gateway \n");
+        assert_eq!(err.to_string(), "ses refused the message (502)");
+        assert_eq!(err.provider_text(), Some("bad gateway"));
+        let long = http_refusal("ses", 500, None, &"x".repeat(500));
+        assert_eq!(long.provider_text().map(str::len), Some(300));
+    }
+
+    #[test]
+    fn codes_are_never_free_text() {
+        assert_eq!(
+            error_code("com.amazonaws.sesv2#MessageRejected").as_deref(),
+            Some("MessageRejected")
+        );
+        assert_eq!(error_code("5.1.1").as_deref(), Some("5.1.1"));
+        assert_eq!(error_code("ana@example.com"), None);
+        assert_eq!(error_code("not verified"), None);
+        assert_eq!(error_code(&"a".repeat(65)), None);
+        assert_eq!(error_code(""), None);
+    }
+
+    #[test]
+    fn addresses_are_masked() {
+        assert_eq!(
+            mask_addresses("550 5.1.1 <ana@example.com>: Recipient rejected"),
+            "550 5.1.1 <[address]>: Recipient rejected"
+        );
+        assert_eq!(mask_addresses("to=ana%40example.com, ok"), "[address], ok");
+        assert_eq!(mask_addresses("\"Ana B\"@example.com"), "[address]");
+        assert_eq!(mask_addresses("no address here"), "no address here");
     }
 
     #[test]

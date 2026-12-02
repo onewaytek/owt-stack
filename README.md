@@ -4136,7 +4136,7 @@ handle, `Mail`, kept in the app's state. The transport comes from the environmen
 | `RESEND_API_KEY` and `MAIL_FROM` | Resend's HTTP API |
 | `SES_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `MAIL_FROM` (`AWS_SESSION_TOKEN`, `SES_ENDPOINT` optional) | SES's v2 `SendEmail`, signed with SigV4 |
 | `MAIL_URL=memory:` | the outbox: kept in memory, delivered to nobody |
-| none of them | what the app passes: `Unconfigured::Off` (nothing is sent; `send` answers `Delivery::NotConfigured`) or `Unconfigured::Outbox` (the outbox, logging each text so a workstation reads its links from the log) |
+| none of them | what the app passes: `Unconfigured::Off` (nothing is sent; `send` answers `Delivery::NotConfigured`) or `Unconfigured::Outbox` (the outbox, logging each text so a workstation reads its links from the log: **never in production**, where it writes live sign-in links and personal data to the log) |
 
 SMTP credentials never travel in plaintext. `smtps://` is TLS from the first byte;
 `smtp://` is STARTTLS, required (lettre itself reads a bare `smtp://` as plaintext,
@@ -4175,9 +4175,32 @@ if mail.send(&email).await? == Delivery::NotConfigured {
 
 `send` fails with `Error::Address` or `Error::Header` for input it refuses,
 `Error::Refused` for an address off the allowlist, `Error::Rejected` when the
-provider answered no (its own words, clipped to 300 characters, never the key), and
-`Error::Unreachable` when it could not be reached in time. A transport of the app's
-own implements `Mailer`; `Mail::new` takes it.
+provider answered no, and `Error::Unreachable` when it could not be reached in time.
+A transport of the app's own implements `Mailer`; `Mail::new` takes it.
+
+**Errors never carry an address, so log them whole.** A refusal's text and `Debug`
+hold the HTTP status (or SMTP reply code) and the provider's machine error code
+only: `ses refused the message (400 MessageRejected)`, `resend refused the message
+(422 validation_error)`, `smtp refused the message (550 5.1.1)`. The provider's own
+words, which often repeat the recipient ("Email address is not verified: ana@…", a
+550 reply), are left out. An operator debugging a refusal by hand reads them from
+`Error::provider_text`, with every address masked as `[address]`; apps must not log
+that text, since masking is best effort and the words may hold other personal data.
+An unreachable provider's error is masked the same way. A transport of the app's
+own builds a refusal from `owt_mail::error_code` and `ProviderText::new`.
+
+```rust
+use owt_mail::{Email, Error, Mail};
+
+# #[tokio::main(flavor = "current_thread")] async fn main() {
+let mail = Mail::new(owt_mail::Failing);
+let err = mail.send(&Email::new("ana@example.com", "Sign in", "…")).await.unwrap_err();
+tracing::warn!(error = %err, "sign-in link not sent"); // status and code, no address
+assert!(matches!(err, Error::Rejected { .. }));
+assert_eq!(err.to_string(), "test refused the message (MessageRejected)");
+assert_eq!(err.provider_text(), Some("the sender domain is not verified"));
+# }
+```
 
 In tests, `Mail::outbox()` returns the handle and its `Outbox`, and `first_link`
 pulls the link out of a message's text; `Mail::new(Failing)` is a provider that

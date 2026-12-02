@@ -12,6 +12,16 @@ type Seen = Arc<Mutex<Vec<(HeaderMap, serde_json::Value)>>>;
 
 /// A fake answering `status` with `body` at `path`, recording each request.
 async fn fake(path: &'static str, status: StatusCode, body: &'static str) -> (String, Seen) {
+    fake_with(path, status, None, body).await
+}
+
+/// [`fake`], with an `x-amzn-ErrorType` header when `error_type` is given.
+async fn fake_with(
+    path: &'static str,
+    status: StatusCode,
+    error_type: Option<&'static str>,
+    body: &'static str,
+) -> (String, Seen) {
     let seen = Seen::default();
     let keep = seen.clone();
     let app = Router::new().route(
@@ -22,7 +32,11 @@ async fn fake(path: &'static str, status: StatusCode, body: &'static str) -> (St
                 keep.lock()
                     .unwrap()
                     .push((headers, serde_json::from_str(&json).unwrap()));
-                (status, body)
+                let mut answer = HeaderMap::new();
+                if let Some(t) = error_type {
+                    answer.insert("x-amzn-errortype", t.parse().unwrap());
+                }
+                (status, answer, body)
             }
         }),
     );
@@ -65,12 +79,29 @@ async fn resend_gets_both_parts_and_the_key() {
     assert!(json["html"].as_str().unwrap().contains("Sign in"));
 }
 
+/// Fails unless `err` is a refusal whose text and `Debug` hold no part of Ana's
+/// address, while the masked provider text still says why.
+fn assert_no_address(err: &Error, shown: &str) {
+    for leak in ["ana", "example.com", "@", "re_key", "SECRET"] {
+        let text = err.to_string();
+        let debug = format!("{err:?}");
+        assert!(!text.contains(leak), "{leak} in {text}");
+        assert!(!debug.contains(leak), "{leak} in {debug}");
+    }
+    let masked = err.provider_text().unwrap();
+    assert!(
+        masked.contains("[address]") && !masked.contains("ana@"),
+        "{masked}"
+    );
+    assert_eq!(err.to_string(), shown);
+}
+
 #[tokio::test]
-async fn a_refusal_carries_the_providers_words() {
+async fn a_resend_refusal_shows_status_and_name_but_no_address() {
     let (origin, _) = fake(
         "/emails",
-        StatusCode::FORBIDDEN,
-        r#"{"message":"The example.com domain is not verified."}"#,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        r#"{"statusCode":422,"name":"validation_error","message":"Invalid `to` field: Ana <ana@example.com>"}"#,
     )
     .await;
     let resend = Resend::new(
@@ -86,14 +117,35 @@ async fn a_refusal_carries_the_providers_words() {
         err,
         Error::Rejected {
             provider: "resend",
+            status: Some(422),
             ..
         }
     ));
-    let text = err.to_string();
-    assert!(
-        text.contains("403") && text.contains("not verified") && !text.contains("re_key"),
-        "{text}"
-    );
+    assert_no_address(&err, "resend refused the message (422 validation_error)");
+}
+
+#[tokio::test]
+async fn an_ses_refusal_shows_status_and_type_but_no_address() {
+    let (origin, _) = fake_with(
+        "/v2/email/outbound-emails",
+        StatusCode::BAD_REQUEST,
+        Some("MessageRejected:http://internal.amazon.com/coral/com.amazonaws.sesv2/"),
+        r#"{"message":"Email address is not verified. The following identities failed the check in region EU-WEST-1: ana@example.com"}"#,
+    )
+    .await;
+    let ses = Ses::new(
+        "eu-west-1",
+        "noreply@example.com".parse().unwrap(),
+        "AKID".into(),
+        Sensitive::new("SECRET".into()),
+        None,
+        owt_mail::DEFAULT_TIMEOUT,
+    )
+    .unwrap()
+    .with_endpoint(&origin)
+    .unwrap();
+    let err = Mail::new(ses).send(&email()).await.unwrap_err();
+    assert_no_address(&err, "ses refused the message (400 MessageRejected)");
 }
 
 #[tokio::test]
