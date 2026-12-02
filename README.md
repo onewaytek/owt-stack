@@ -12,6 +12,7 @@ Rust, Axum, SQLx on Postgres, Redis, Askama, htmx and Tailwind, deployed to Open
 | `owt-crypt` | envelope field encryption: XChaCha20-Poly1305 field seals under data keys per tenant wrapped by a KEK, ciphertexts bound to their table, column and row, key versions with rotation, re-encryption and rewrap jobs, HMAC blind indexes for equality search, zeroized keys; a local KEK for development and staging, and a YubiHSM 2 KEK (feature `yubihsm`) |
 | `owt-storage` | objects in an S3-compatible bucket (B2, R2, MinIO): client-side encryption through `owt-crypt` in bounded memory, streaming multipart uploads, presigned URLs, verified deletion |
 | `owt-mail` | outgoing email: one `Mailer` over SMTP (lettre), Resend or SES, plain text with an HTML alternative, recipients parsed as mailboxes (no header injection), a timeout, credentials kept out of `Debug`; an in-memory outbox and a failing transport for tests; an allowlist for demo deployments; a not-configured mode callers report instead of failing |
+| `owt-llm` | model APIs: Anthropic Messages (typed requests, prompt-cache breakpoints, structured output, streaming) OpenAI text (Responses API: structured output, conversation chaining) and OpenAI image generation and edits; `from_env` with the SDKs' variable names; retries honouring `retry-after`, timeouts, a host allow-list with no redirects, an observer for budgets and ledgers, logs and `Debug` without prompts or answers; a fake transport for tests |
 | `owt-audit` | an append-only, hash-chained audit log: one chain per tenant, SHA-256 over a canonical encoding, triggers that refuse changes, a verifier (and its clap subcommand, feature `cli`), and anchoring of the chain heads to external write-once storage |
 | `owt-change` | change requests from a site's own pages: a floating "Request a change" button for signed-in admins, and the endpoint that forwards what they ask, with who asked, to a work tracker under the site's key |
 | `owt-bus` | topic fan-out to a replica's sockets and streams, across replicas over Redis pub/sub, with heartbeat, resubscription and resync |
@@ -75,6 +76,7 @@ owt-crypt = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.2" }
 owt-storage = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.2" }
 owt-audit = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.2" }
 owt-mail = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.2" }
+owt-llm = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.2" }
 
 # The app's own: static files, compression. Request logs are owt_web::trace's.
 tower-http = { version = "0.7", features = ["fs", "compression-gzip", "compression-br"] }
@@ -4215,6 +4217,224 @@ assert_eq!(first_link(&last.text), Some("https://myapp.example/l/abc"));
 4. Tests take `Mail::outbox()` (or `MAIL_URL=memory:`) and `first_link`; a test of a
    provider's refusal takes `Failing`. Delete the app's mail module.
 
+### Model APIs
+
+`owt-llm` calls Anthropic's Messages API (`Anthropic`), OpenAI's Responses API for
+text (`OpenAiResponses`) and OpenAI's Images API (`OpenAiImages`). The clients are
+built once, kept in the app's state, and share the same transport rules:
+
+- **Closed endpoints.** `POST /v1/messages`, `POST /v1/responses`,
+  `POST /v1/images/generations` and `POST /v1/images/edits`, nothing else (no
+  Batches, no Files).
+- **Host allow-list.** The base URL is an https origin (no path) on an allowed host:
+  `api.anthropic.com` or `api.openai.com` unless `allowed_hosts` replaces the list.
+  `allow_loopback_http()` admits `http://127.0.0.1:port` for a local stand-in (also
+  one named by `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL`: without the call, `build`
+  refuses it). Redirects are never followed.
+- **Retries.** 408, 409, 429, 529, 5xx and transport errors, `Retry::default()` (two
+  retries, jittered exponential backoff from 500 ms to 8 s). `retry-after` and
+  `retry-after-ms` are honoured up to `max_retry_after` (60 s); a longer wait comes
+  back as the error, with `Error::retry_after()` set, for a job queue to reschedule.
+  `x-should-retry` is obeyed. A stream is retried only until it starts. An app whose
+  queue retries jobs builds with `Retry::none()`.
+- **Timeouts.** `Timeouts::messages()` (10 s connect, 10 min an attempt, 2 min idle
+  between stream chunks; Messages and Responses) and `Timeouts::images()` (5 min an
+  attempt); `MessagesRequest::timeout` and `ResponsesRequest::timeout` tighten one
+  call.
+- **Logging without bodies.** One event per call at target `owt_llm`: provider, model,
+  label, request id, message id, attempts, latency, tokens and stop reason. Prompts,
+  answers, images and the key are never logged, and `Debug` of every request and
+  response type shows counts only. `Error`'s `Display` is the status and the
+  provider's error type (`429 rate_limit_error`), kept only when it is a short
+  identifier; the provider's own message, which may echo the request, is behind
+  `Error::provider_message()` and in neither `Display` nor `Debug`.
+- **Hooks for the app's policy.** An `Observer` can refuse a call before it is sent
+  (`admit`: budgets, quotas, consent; the call fails with `Error::Denied`) and gets a
+  `CallRecord` after every call (`record`: ledgers, audit). `Usage::cost_usd` prices a
+  call at rates the app supplies, with one `cache_write` rate for all of a call's
+  cache writes (the 5-minute and 1-hour lifetimes are priced differently).
+
+Each client's `from_env()` returns its builder configured from the variables the
+providers' own SDKs read, so the rest of the builder stays available
+(`Anthropic::from_env()?.observer(..).build()?`):
+
+| Variable | Client | Meaning |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | `Anthropic` | The key. Required. |
+| `ANTHROPIC_BASE_URL` | `Anthropic` | The origin, in place of `https://api.anthropic.com`. |
+| `OPENAI_API_KEY` | `OpenAiResponses`, `OpenAiImages` | The key. Required. |
+| `OPENAI_BASE_URL` | `OpenAiResponses`, `OpenAiImages` | The origin, in place of `https://api.openai.com`; a trailing `/v1` is dropped. |
+| `OPENAI_ORG_ID` | `OpenAiResponses`, `OpenAiImages` | Sent as `OpenAI-Organization`. |
+| `LLM_ALLOWED_HOSTS` | all | Comma-separated hosts replacing the provider's allow-list. |
+
+A base URL on another host (a proxy) also needs that host in `LLM_ALLOWED_HOSTS`. An
+empty variable counts as unset, and an error names the variable, never its value
+(`configuration: OPENAI_API_KEY is not set`).
+
+The request carries no `temperature`, `top_p` or `top_k` (the API version it sends,
+`anthropic::API_VERSION`, refuses them). A refusal or an answer cut off at
+`max_tokens` is an answer, not an error: the app reads `stop_reason` and decides.
+
+```rust,no_run
+use std::sync::Arc;
+
+use owt_llm::anthropic::{Block, Effort, Message, Role, StopReason};
+use owt_llm::{Anthropic, CallInfo, CallRecord, MessagesRequest, Observer};
+
+/// The app's ledger and budget.
+struct Ledger;
+impl Observer for Ledger {
+    fn admit(&self, call: &CallInfo<'_>) -> Result<(), String> {
+        // Refuse with the app's own words when its budget is spent.
+        let _ = call;
+        Ok(())
+    }
+    fn record(&self, record: &CallRecord) {
+        tracing::debug!(tokens = record.usage.input_tokens, "ledger row");
+    }
+}
+
+# async fn demo(key: String, photo: &[u8]) -> anyhow::Result<()> {
+let claude = Anthropic::builder(key).observer(Arc::new(Ledger)).build()?;
+
+// A cached system prompt, structured output, low effort.
+let request = MessagesRequest::new("claude-opus-5-5", 2048)
+    .system_cached("You summarise chapters. The style guide follows: ...")
+    .user("Summarise this chapter: ...")
+    .json_schema(serde_json::json!({
+        "type": "object",
+        "properties": {"summary": {"type": "string"}},
+        "required": ["summary"],
+        "additionalProperties": false,
+    }))
+    .effort(Effort::Low)
+    .label("summarise");
+let answer = claude.messages(&request).await?;
+match answer.stop_reason {
+    Some(StopReason::EndTurn) => {
+        let summary: serde_json::Value = answer.json()?;
+        tracing::info!(cache_read = answer.usage.cache_read_input_tokens, "{}", summary["summary"]);
+    }
+    Some(StopReason::Refusal) => tracing::warn!(category = ?answer.refusal(), "declined"),
+    other => anyhow::bail!("unfinished answer: {other:?}"),
+}
+
+// Vision, streamed: each piece of text as it is written.
+let look = MessagesRequest::new("claude-opus-5-5", 1024).message(Message::new(
+    Role::User,
+    vec![Block::image_base64("image/jpeg", photo), Block::text("What is drawn here?")],
+));
+let mut shown = String::new();
+let whole = claude.stream(&look, &mut |piece: &str| shown.push_str(piece)).await?;
+assert_eq!(whole.text(), shown);
+# Ok(()) }
+```
+
+An app that handles data which may only reach generally available endpoints builds
+with `.no_betas()` (any `anthropic-beta`, the client's or a request's, is then
+`Error::Config`) and `.allowed_hosts(&["api.anthropic.com"])`. `MessagesRequest::field`
+sets a top-level field the typed request does not name (`fallbacks`, say), and
+`Block::Raw` carries any block it does not type (thinking, server-tool results), so an
+assistant turn sent back with `MessagesResponse::to_message` is unchanged.
+
+Text from OpenAI goes through the Responses API. `json_schema(name, schema)` sends a
+strict schema (`text.format`), `previous(id)` continues the conversation of an earlier
+response, and `instructions` is the system prompt. An `incomplete` answer or a
+refusal is an answer, not an error (`incomplete_reason()`, `refusal()`):
+
+```rust,no_run
+use std::time::Duration;
+
+use owt_llm::{OpenAiResponses, ResponsesRequest};
+
+#[derive(serde::Deserialize)]
+struct Nicknames {
+    nicknames: Vec<String>,
+}
+
+# async fn demo(previous: Option<String>) -> anyhow::Result<()> {
+let openai = OpenAiResponses::from_env()?.build()?;
+let request = ResponsesRequest::new("gpt-4o-mini", "Five nicknames for a quiz night.")
+    .instructions("Short, playful, family-friendly nicknames.")
+    .previous(previous)
+    .json_schema("nicknames", serde_json::json!({
+        "type": "object",
+        "properties": {"nicknames": {"type": "array", "items": {"type": "string"}}},
+        "required": ["nicknames"],
+        "additionalProperties": false,
+    }))
+    .timeout(Duration::from_secs(10))
+    .label("nicknames");
+let answer = openai.responses(&request).await?;
+if let Some(reason) = answer.incomplete_reason() {
+    anyhow::bail!("cut off: {reason}");
+}
+let Nicknames { nicknames } = answer.json()?;
+// `answer.id` continues the conversation: "those are taken, five more".
+tracing::info!(count = nicknames.len(), next = ?answer.id, "nicknames");
+# Ok(()) }
+```
+
+Images:
+
+```rust,no_run
+use owt_llm::openai::InputImage;
+use owt_llm::{Error, ImageRequest, OpenAiImages};
+
+# async fn demo(key: String, drawing: Vec<u8>) -> anyhow::Result<()> {
+let images = OpenAiImages::builder(key).build()?;
+let request = ImageRequest::new("gpt-image-1", "Redraw this as clean line art")
+    .edit(InputImage::png(drawing))
+    .quality("low")
+    .size("1024x1024")
+    .output_format("jpeg")
+    .label("tidy");
+match images.images(&request).await {
+    Ok(answer) => tracing::info!(bytes = answer.images[0].bytes.len(), "redrawn"),
+    // The safety system declined (`moderation_blocked`), or no image came back.
+    Err(Error::Blocked { code, .. }) => tracing::warn!(%code, "use the original"),
+    Err(e) => return Err(e.into()),
+}
+# Ok(()) }
+```
+
+In tests, `Fake` stands in for either API behind the real client, so retries, hooks
+and logging run as in production and nothing touches the network. Each request is
+answered with the next scripted `FakeReply` (`text`, `json`, `refusal`, `max_tokens`,
+`response_text`, `response_json`, `response_refusal`, `overloaded`, `rate_limited`,
+`error`, `image`, `moderation_blocked`), or by the
+`otherwise` closure, and recorded with its path, body and headers (never the key):
+
+```rust
+use owt_llm::{Anthropic, CallLog, Fake, FakeReply, MessagesRequest, Usage};
+
+# #[tokio::main(flavor = "current_thread")] async fn main() {
+let fake = Fake::new();
+fake.push(FakeReply::overloaded())
+    .push(FakeReply::text("Hello.").usage(Usage { input_tokens: 9, ..Usage::default() }));
+let log = CallLog::new();
+let claude = Anthropic::builder("test-key")
+    .fake(&fake)
+    .observer(std::sync::Arc::new(log.clone()))
+    .build()
+    .unwrap();
+
+let answer = claude
+    .messages(&MessagesRequest::new("claude-opus-5-5", 64).user("Hi").label("greet"))
+    .await
+    .unwrap();
+assert_eq!(answer.text(), "Hello.");
+assert_eq!(fake.seen().len(), 2); // the 529 was retried
+assert_eq!(fake.last().unwrap().body["messages"][0]["content"][0]["text"], "Hi");
+let record = &log.records()[0];
+assert_eq!((record.attempts, record.usage.input_tokens), (2, 9));
+# }
+```
+
+`Anthropic::fake(&fake)`, `OpenAiResponses::fake(&fake)` and `OpenAiImages::fake(&fake)`
+are the same with a 1 ms
+backoff. `docs/owt-llm-DESIGN.md` says what the crate owns and what stays in the app.
+
 ### Audit log
 
 `owt-audit` records who did what to which record, why, and how it went, in an
@@ -7903,7 +8123,7 @@ branch 'main' of …`, `Merge remote-tracking branch 'origin/main' into …`, `M
 origin/main`, `Merge main into …`); commitlint's broader defaults (any `Merge … into
 …`, `Revert …`, `fixup!`) are off, so a revert is written `revert: …`. Scopes
 name the crate or area: `web`, `auth`, `runtime`, `bus`, `test`, `ci`, `templates`,
-`accounts`, `audit`, `change`, `crypt`, `storage`, `tailwind`, `deps`, `release` (release-please and its configuration).
+`accounts`, `audit`, `change`, `crypt`, `storage`, `mail`, `llm`, `tailwind`, `deps`, `release` (release-please and its configuration).
 
 **Releasing is automatic.** release-please keeps a release pull request open against
 `main`, with the next version and the changelog since the last release. Merging it
