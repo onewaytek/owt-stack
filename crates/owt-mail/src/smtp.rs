@@ -7,7 +7,7 @@ use lettre::message::{Mailbox, MultiPart, SinglePart, header::ContentType};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use owt_runtime::logging::Sensitive;
 
-use crate::{Email, Error, Mailer};
+use crate::{Email, Error, Mailer, Masked, ProviderText, error_code};
 
 /// How [`Smtp`] protects the connection to the relay, as its URL decides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,7 +155,9 @@ impl Smtp {
         };
         built.map_err(|e| Error::Rejected {
             provider: "smtp",
-            reason: e.to_string(),
+            status: None,
+            code: None,
+            text: ProviderText::new(&e.to_string()),
         })
     }
 }
@@ -172,14 +174,11 @@ impl Mailer for Smtp {
                 })?;
             sent.map(drop).map_err(|e| {
                 if e.is_permanent() || e.is_transient() {
-                    Error::Rejected {
-                        provider: "smtp",
-                        reason: e.to_string().chars().take(300).collect(),
-                    }
+                    smtp_refusal(&e)
                 } else {
                     Error::Unreachable {
                         provider: "smtp",
-                        source: Box::new(e),
+                        source: Box::new(Masked::of(&e)),
                     }
                 }
             })
@@ -188,6 +187,30 @@ impl Mailer for Smtp {
 
     fn kind(&self) -> &'static str {
         "smtp"
+    }
+}
+
+/// A server's refusal: its reply code, the enhanced status that opens its reply
+/// (`5.1.1`) as the code, and the reply's words as masked text.
+fn smtp_refusal(e: &lettre::transport::smtp::Error) -> Error {
+    let reply = std::error::Error::source(e).map_or_else(String::new, ToString::to_string);
+    let code = reply
+        .split_whitespace()
+        .next()
+        .filter(|t| {
+            let parts: Vec<&str> = t.split('.').collect();
+            parts.len() == 3
+                && matches!(parts[0], "2" | "4" | "5")
+                && parts[1..]
+                    .iter()
+                    .all(|p| (1..=3).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .and_then(error_code);
+    Error::Rejected {
+        provider: "smtp",
+        status: e.status().and_then(|c| c.to_string().parse().ok()),
+        code,
+        text: ProviderText::new(&reply),
     }
 }
 

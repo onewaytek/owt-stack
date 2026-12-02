@@ -131,17 +131,24 @@ impl Mailer for Ses {
             }
             let response = request.send().await.map_err(|e| Error::Unreachable {
                 provider: "ses",
-                source: Box::new(e.without_url()),
+                source: Box::new(crate::Masked::of(&e.without_url())),
             })?;
             let status = response.status();
             if status.is_success() {
                 return Ok(());
             }
+            let error_type = response
+                .headers()
+                .get("x-amzn-errortype")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
             let text = response.text().await.unwrap_or_default();
-            Err(Error::Rejected {
-                provider: "ses",
-                reason: format!("{status}: {}", crate::refusal(&text)),
-            })
+            Err(crate::http_refusal(
+                "ses",
+                status.as_u16(),
+                error_type.as_deref(),
+                &text,
+            ))
         })
     }
 
