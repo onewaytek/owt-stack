@@ -59,12 +59,8 @@ proptest! {
     /// would be a 2^-128 event; a failure here is a parsing bug.)
     #[test]
     fn a_malformed_stored_hash_matches_nothing(given in any::<String>(), stored in nearly_a_hash()) {
-        // Memory-hard parameters a hostile row could ask for are argon2's to bound;
-        // keep the generated ones small enough to run.
-        prop_assume!(!stored.starts_with("$argon2") || !stored.contains("m=") || {
-            let m = stored.split("m=").nth(1).and_then(|r| r.split(',').next()).and_then(|m| m.parse::<u32>().ok());
-            m.is_none_or(|m| m <= 65_536)
-        });
+        // Costs past `password::MAX_*_COST` are refused unrun, so no generated row is
+        // too dear to try.
         let started = std::time::Instant::now();
         let matched = runtime().block_on(password::verify(&given, &stored)).unwrap();
         prop_assert!(!matched, "{given:?} verified against {stored:?}");

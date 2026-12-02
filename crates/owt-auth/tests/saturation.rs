@@ -18,11 +18,22 @@ async fn a_saturated_hasher_fails_fast_with_busy() {
     );
     let stored = password::hash("correct horse").await.unwrap();
 
-    // A hash with two hundred passes: checking anything against it holds the only
-    // permit for seconds (it matches nothing; the output is not its own).
-    let slow = "$argon2id$v=19$m=19456,t=200,p=1$c29tZXNhbHRzb21lc2FsdA$\
-                AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-    let holder = tokio::spawn(async move { password::verify("guess", slow).await });
+    // A hash at every cost ceiling, checked with a password NFKC changes (`ﬁ`), so the
+    // check runs twice on the one permit: it holds the only permit for most of a second
+    // or more (it matches nothing; the output is not its own).
+    let slow = format!(
+        "$argon2id$v=19$m={},t={},p={}$c29tZXNhbHRzb21lc2FsdA$\
+         AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        password::MAX_M_COST,
+        password::MAX_T_COST,
+        password::MAX_P_COST
+    );
+    let holder = tokio::spawn(async move {
+        let began = Instant::now();
+        let checked = password::verify("\u{fb01}guess", &slow).await;
+        eprintln!("the slow check took {:?}", began.elapsed());
+        checked
+    });
     // Let it take the permit.
     tokio::time::sleep(Duration::from_millis(200)).await;
 
