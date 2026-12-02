@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.1](https://github.com/onewaytek/owt-stack/compare/v0.16.0...v0.16.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* post-v0.16 batch: css_watch, owner role grants, rc gate tag, RUST_LOG directives ([#407](https://github.com/onewaytek/owt-stack/issues/407)) ([17e3c6b](https://github.com/onewaytek/owt-stack/commit/17e3c6b041276cac2489d901649e4d81301d2afd))
+
 ## [0.16.0](https://github.com/onewaytek/owt-stack/compare/v0.15.2...v0.16.0) (2026-12-01)
 
 
