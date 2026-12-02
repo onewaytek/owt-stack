@@ -626,7 +626,11 @@ jobs:
         env:
           EXTRA: ${{ inputs.extra-env }}
         shell: bash
-        run: printf '%s\n' "$EXTRA" | grep -v '^[[:space:]]*$' >> "$GITHUB_ENV"
+        # A caller marks its extra-env lines `# owt:app` for the drift check; inside a `|`
+        # block that marker is part of the value, so it is cut here before the line is set.
+        run: |
+          printf '%s\n' "$EXTRA" | sed -E 's/[[:space:]]+# owt:app[[:space:]]*$//' |
+            grep -v '^[[:space:]]*$' >> "$GITHUB_ENV"
       - name: Wait for services
         if: ${{ inputs.database != '' || inputs.redis }}
         env:
