@@ -3306,7 +3306,7 @@ dependencies = [
 
 [[package]]
 name = "owt-llm"
-version = "0.16.1"
+version = "0.16.2"
 dependencies = [
  "axum",
  "base64 0.23.1",
