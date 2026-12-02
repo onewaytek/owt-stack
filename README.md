@@ -5656,8 +5656,9 @@ jobs:
 <!-- x-release-please-end -->
 
 **What a reusable workflow is given is what it can leak.** A reusable workflow runs
-inside the app's job, so pass it the secrets it declares, by name, and never
-`secrets: inherit`, which hands it every secret the app holds; the same for
+inside the app's job, so pass it the secrets it declares, by name, and never call an
+owt-stack workflow with `secrets: inherit`, which hands it every secret the app holds
+(the app's own `ci.yml` is another matter, below); the same for
 `release.yml`, `promote-rc.yml`, `publish-rc.yml` and `requeue-rc.yml` below, which
 declare none and need only their job's token, and `image.yml`, which declares the
 sccache secret as `rust-ci.yml` does. And pin each `uses:` by
@@ -5670,8 +5671,9 @@ tag in the comment, moves the commit to the release after it and rewrites the co
 for an action and for a reusable workflow alike (this repository's own pins move that
 way, in its `fix(deps): bump …` pull requests). `Cargo.lock` and
 `package-lock.json` already pin the crates and the stylesheet to a commit. A workflow
-in the app's own repository (`ci.yml` called from `release.yml`) is the app's own
-code: `secrets: inherit` on that call is fine, and it passes the one secret on.
+in the app's own repository (`ci.yml` called from `pr.yml`, `rc.yml` and `release.yml`)
+is the app's own code: the templates call it with `secrets: inherit`, the intended
+pattern, and `ci.yml` passes `rust-ci.yml` the one secret by name.
 
 The checks run on the `arc-openshift-k8s` scale set unless the repository or
 organization variable `RUNS_ON` names other runners, as JSON (`"ubuntu-latest"`). A
