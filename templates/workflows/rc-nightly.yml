@@ -4,8 +4,8 @@
 # `-f force=true` dispatches the release even when nothing moved (semantic-release
 # still releases only when rc has releasable commits since its last tag). Vendored from owt-stack's
 # templates/workflows/rc-nightly.yml (see ci.yml's header for the drift rules); give
-# the cron a minute of the app's own, after release.yml's (the README's
-# "Cron slots").
+# the cron a minute of the app's own (the README's "Cron slots"); it needs no order
+# against release.yml's.
 name: rc nightly
 
 on:

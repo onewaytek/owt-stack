@@ -9,8 +9,10 @@ name: Rust CI
 #       secrets: {SCCACHE_REDIS_PASSWORD: "${{ secrets.SCCACHE_REDIS_PASSWORD }}"}
 #
 # Pinned by commit, not by tag: a tag can be moved, and this workflow runs inside the
-# app's job with whatever the app passes it. The app passes the one secret below by
-# name, never `secrets: inherit`: what this workflow is given is what it can leak.
+# app's job with whatever the app passes it. The app's ci.yml passes the one secret
+# below by name, never `secrets: inherit`: what this workflow is given is what it can
+# leak. The app's own workflows that call its ci.yml (pr.yml, rc.yml, release.yml in
+# templates/workflows/) do inherit into it, being the app's own code.
 #
 # Runs on the arc-openshift-k8s ARC scale set (override with the RUNS_ON
 # repository or organization variable, a JSON string such as '"ubuntu-latest"').
@@ -242,10 +244,11 @@ on:
       # Named as the organization secret, so an app passes it on under one name.
       SCCACHE_REDIS_PASSWORD:
         description: >-
-          The password of that Redis. An app passes it by name
+          The password of that Redis. The app's ci.yml passes it by name
           (`secrets: {SCCACHE_REDIS_PASSWORD: ...}`), never with `secrets: inherit`,
-          which would hand this workflow every secret the app holds; without it the
-          job compiles without sccache.
+          which would hand this workflow every secret the app holds (the app's own
+          callers of its ci.yml inherit into ci.yml, as the templates do); without it
+          the job compiles without sccache.
         required: false
 
 # The jobs read the repository and nothing else.
@@ -623,7 +626,11 @@ jobs:
         env:
           EXTRA: ${{ inputs.extra-env }}
         shell: bash
-        run: printf '%s\n' "$EXTRA" | grep -v '^[[:space:]]*$' >> "$GITHUB_ENV"
+        # A caller marks its extra-env lines `# owt:app` for the drift check; inside a `|`
+        # block that marker is part of the value, so it is cut here before the line is set.
+        run: |
+          printf '%s\n' "$EXTRA" | sed -E 's/[[:space:]]+# owt:app[[:space:]]*$//' |
+            grep -v '^[[:space:]]*$' >> "$GITHUB_ENV"
       - name: Wait for services
         if: ${{ inputs.database != '' || inputs.redis }}
         env:

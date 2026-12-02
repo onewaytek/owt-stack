@@ -5181,7 +5181,9 @@ use owt_test::{Client, fragment, golden::{Golden, Normalizer}};
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() {
 let app = Router::new().route("/", get(|| async { "<main id=\"m\"><p>Hi</p></main>" }));
-let browser = Client::new(app); // carries cookies between requests
+// Carries cookies between requests, and sends a body of known size with the
+// `Content-Length` a browser sends, so `owt_web::nul` and `Limits` read it.
+let browser = Client::new(app);
 let page = browser.get_page("/").await; // a page load: Sec-Fetch-Dest: document
 assert_eq!(page.status, 200);
 
@@ -5428,15 +5430,21 @@ the same way; everything else, comments included, is the template's.
 one app's slot, not a default to keep: every app that keeps them starts its jobs in the
 same minute and queues behind the others on the shared runners. Give each app a row of
 its own in an allocation the organization keeps (one table, every app's minutes for
-every caller), with a few minutes between apps and rc-nightly after the app's
-`release.yml`; keep each cron's hour and day fields (`*/6`, `7,19`, the weekly one's
+every caller), with a few minutes between apps (rc-nightly merges main into rc and
+needs no order against `release.yml`); keep each cron's hour and day fields (`*/6`, `7,19`, the weekly one's
 `* * 1`), so only the minute, and rc-nightly's and the weekly job's hour, move.
 An app that releases only by hand deletes `release.yml`'s two schedule lines (`schedule:`
 and its cron, both `# owt:app`) and keeps `workflow_dispatch`; an empty `schedule: []`
 is an invalid workflow on GitHub.
 
-`just audit` passes each id in `.cargo/owt-audit.toml` to cargo-audit beside the
-app's own `.cargo/audit.toml`, which keeps only the advisories of the app's own dependencies.
+`just audit` passes an id in `.cargo/owt-audit.toml` to cargo-audit, beside the app's
+own `.cargo/audit.toml`, only for a lockfile where the crate the id names
+(`"RUSTSEC-…", # crate`) is a dependency, direct or not, of an owt-stack package (one
+whose `source` is the owt-stack repository): each reason there is about the path
+through owt-stack. A crate the app gains some other way, or that its lockfile never
+had, gets the advisory, and the app's `.cargo/audit.toml` keeps only the advisories of
+its own dependencies, with its own reasons. With the owt-* crates patched to a local
+path (no `source`), none of owt-stack's ignores apply.
 An app's extra pre-push checks are executables in `.githooks/pre-push.d/` (below), not
 edits to the hook.
 
@@ -5451,14 +5459,22 @@ at one another app migrates: outside CI, the recipe refuses a server's shared
 then the database).
 **Hooks:** copy `templates/githooks/pre-push` to the app's `.githooks/pre-push` and run
 `just hooks` once per clone or worktree (`git config core.hooksPath .githooks`). Before
-every push it runs `cargo fmt --check` and lints each commit origin/main lacks by the
+every push it runs `cargo fmt --check` and lints each commit the push adds by the
 rules CI's commitlint applies (an allowed type, a lower-case subject unless it opens
 with a code identifier, a header of at most 120 characters), so what CI would refuse
 for either never leaves the machine. `git push --no-verify` skips it; `pre-push --lint`
 lints one message on stdin. Then it runs each executable file in
 `.githooks/pre-push.d/`, in name order, with the hook's arguments and the same ref
 lines on stdin; one that fails refuses the push (the rest still run). An app's own
-checks go there (`just doc`, a migration test), so the hook itself stays verbatim. This
+checks go there (`just doc`, a migration test), so the hook itself stays verbatim.
+The commits a push adds are, for each ref it updates, those between the remote's object
+and the local one (a push to `rc` never lints what `rc` already holds), and for a new
+ref those on no remote-tracking ref; run by hand, the current branch's commits on no
+remote-tracking ref. The `pre-push.d/` scripts start at the top of the work tree
+without the repository-scoped variables git exports to a hook (`GIT_DIR`,
+`GIT_INDEX_FILE`, `GIT_WORK_TREE` and the rest of `git rev-parse --local-env-vars`), so
+a script that builds a throwaway repository in a temporary directory (a lint's
+self-test) commits and configures there, never in the repository being pushed. This
 repository runs the same file from its own `.githooks/`, and `just ci-config` keeps the
 two copies identical and tests the lint and the extensions.
 
@@ -5640,8 +5656,9 @@ jobs:
 <!-- x-release-please-end -->
 
 **What a reusable workflow is given is what it can leak.** A reusable workflow runs
-inside the app's job, so pass it the secrets it declares, by name, and never
-`secrets: inherit`, which hands it every secret the app holds; the same for
+inside the app's job, so pass it the secrets it declares, by name, and never call an
+owt-stack workflow with `secrets: inherit`, which hands it every secret the app holds
+(the app's own `ci.yml` is another matter, below); the same for
 `release.yml`, `promote-rc.yml`, `publish-rc.yml` and `requeue-rc.yml` below, which
 declare none and need only their job's token, and `image.yml`, which declares the
 sccache secret as `rust-ci.yml` does. And pin each `uses:` by
@@ -5654,8 +5671,9 @@ tag in the comment, moves the commit to the release after it and rewrites the co
 for an action and for a reusable workflow alike (this repository's own pins move that
 way, in its `fix(deps): bump …` pull requests). `Cargo.lock` and
 `package-lock.json` already pin the crates and the stylesheet to a commit. A workflow
-in the app's own repository (`ci.yml` called from `release.yml`) is the app's own
-code: `secrets: inherit` on that call is fine, and it passes the one secret on.
+in the app's own repository (`ci.yml` called from `pr.yml`, `rc.yml` and `release.yml`)
+is the app's own code: the templates call it with `secrets: inherit`, the intended
+pattern, and `ci.yml` passes `rust-ci.yml` the one secret by name.
 
 The checks run on the `arc-openshift-k8s` scale set unless the repository or
 organization variable `RUNS_ON` names other runners, as JSON (`"ubuntu-latest"`). A
@@ -7489,6 +7507,24 @@ The router example under "Wiring an app" composes the layers; beyond it:
       .directive("img-src", "'self' data: https://cdn.example")
       .static_policy();
   ```
+
+## Upgrading from 0.16.1
+
+- **Re-vendor** `.githooks/pre-push`, `owt.just` and `.cargo/owt-audit.toml` (the drift
+  check compares them with the release). The hook lints only the commits each push
+  adds, and runs `pre-push.d/` without git's `GIT_DIR`, `GIT_INDEX_FILE` and the rest.
+  `housekeeping.yml`'s `workflow_run` list is an `# owt:app` line: an app adds its own
+  workflows there (`Image check`).
+- **`owt_test::Client` sends `Content-Length`** with a body of known size (every
+  `post_form`), as a browser does, so `owt_web::nul` now answers 400 to a test form
+  with a NUL character, where the handler answered before. A test that posts a NUL
+  through `post_form` and expects the handler's answer expects the 400 (or drops the
+  NUL); one that needs the old framing builds its request with `Transfer-Encoding:
+  chunked` and calls `send`.
+- **owt-stack's audit ignores apply by crate**: one applies only where its crate
+  reaches the lockfile through an owt-stack package. An app whose lockfile has `rsa`,
+  `chrono`, `humantime` or another listed crate only through its own dependencies
+  keeps (or adds) that advisory in its own `.cargo/audit.toml`, with its reason.
 
 ## Upgrading from 0.16.0
 

@@ -3,12 +3,13 @@
 # templates/workflows/housekeeping.yml (see ci.yml's header for the drift rules); give
 # both crons minutes of the app's own, keeping the six-hourly one's `*/6` and the
 # weekly one's `* * 1`, which the jobs below tell them apart by
-# (the README's "Cron slots").
+# (the README's "Cron slots"). The workflow_run list is the app's own: the workflows
+# whose runs leave artifacts (an `Image check` of its own, too).
 name: Housekeeping
 
 on:
   workflow_run:
-    workflows: [Release, Image, PR, rc nightly]
+    workflows: [Release, Image, PR, rc nightly] # owt:app
     types: [completed]
   schedule:
     - cron: "41 */6 * * *" # owt:app

@@ -41,9 +41,9 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
-use axum::body::{Body, Bytes};
+use axum::body::{Body, Bytes, HttpBody};
 use axum::extract::connect_info::{ConnectInfo, MockConnectInfo};
-use axum::http::{HeaderMap, Request, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
@@ -176,7 +176,21 @@ impl Client {
 
     /// Send `req` with the jar's cookies (unless it carries its own) from the client's
     /// peer (unless it carries one), and keep the cookies the response sets.
+    ///
+    /// A body of known size gets the `Content-Length` a real client sends with it
+    /// (unless the request carries its own, or a `Transfer-Encoding`): a non-empty one,
+    /// and an empty one on `POST`, `PUT` or `PATCH`. Middleware that reads only sized
+    /// bodies (`owt_web::nul::refuse`, `owt_web::limits`) then sees a test's body as it
+    /// sees a browser's.
     pub async fn send(&self, mut req: Request<Body>) -> Response {
+        if !req.headers().contains_key(header::CONTENT_LENGTH)
+            && !req.headers().contains_key(header::TRANSFER_ENCODING)
+            && let Some(n) = HttpBody::size_hint(req.body()).exact()
+            && (n > 0 || matches!(*req.method(), Method::POST | Method::PUT | Method::PATCH))
+        {
+            req.headers_mut()
+                .insert(header::CONTENT_LENGTH, HeaderValue::from(n));
+        }
         if let Some(peer) = self.peer {
             let ext = req.extensions();
             if ext.get::<ConnectInfo<SocketAddr>>().is_none()
@@ -317,7 +331,6 @@ impl Drop for Server {
 #[cfg(test)]
 mod tests {
     use axum::Form;
-    use axum::http::HeaderValue;
     use axum::response::IntoResponse;
     use axum::routing::{get, post};
 
@@ -372,6 +385,30 @@ mod tests {
             client.get_page("/").await.text(),
             "document | navigate | none | ?1 | text/html,application/xhtml+xml,*/*;q=0.8"
         );
+    }
+
+    #[tokio::test]
+    async fn a_body_is_sent_with_its_length() {
+        let seen = |h: HeaderMap| async move {
+            ["content-length", "transfer-encoding"]
+                .map(|n| h.get(n).map_or("-", |v| v.to_str().unwrap()).to_owned())
+                .join(" | ")
+        };
+        let client = Client::new(Router::new().route("/", get(seen).post(seen)));
+        assert_eq!(client.get("/").await.text(), "- | -");
+        assert_eq!(client.post_form("/", &[("a", "b c")]).await.text(), "5 | -");
+        assert_eq!(client.post_form("/", &[]).await.text(), "0 | -");
+        // A request's own framing stands.
+        let chunked = Request::post("/")
+            .header(header::TRANSFER_ENCODING, "chunked")
+            .body(Body::from("x"))
+            .unwrap();
+        assert_eq!(client.send(chunked).await.text(), "- | chunked");
+        let own = Request::post("/")
+            .header(header::CONTENT_LENGTH, "1")
+            .body(Body::from("x"))
+            .unwrap();
+        assert_eq!(client.send(own).await.text(), "1 | -");
     }
 
     fn app() -> Router {
