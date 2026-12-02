@@ -72,21 +72,34 @@ impl fmt::Display for Provider {
 /// The tokens a call consumed. Field names follow the Messages API's `usage`; an
 /// `OpenAI` image call fills `image_input_tokens` and `image_output_tokens` too; an
 /// `OpenAI` text call reports its cached input as `cache_read_input_tokens`.
+///
+/// A count the API leaves out or sends as `null` reads as zero.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Usage {
     /// Uncached input tokens (text, for an image call).
+    #[serde(deserialize_with = "null_as_zero")]
     pub input_tokens: u64,
     /// Output tokens (text, for an image call).
+    #[serde(deserialize_with = "null_as_zero")]
     pub output_tokens: u64,
-    /// Input tokens written to the prompt cache.
+    /// Input tokens written to the prompt cache, at either lifetime.
+    #[serde(deserialize_with = "null_as_zero")]
     pub cache_creation_input_tokens: u64,
     /// Input tokens read from the prompt cache.
+    #[serde(deserialize_with = "null_as_zero")]
     pub cache_read_input_tokens: u64,
     /// Image input tokens (an image edit's source images).
+    #[serde(deserialize_with = "null_as_zero")]
     pub image_input_tokens: u64,
     /// Image output tokens (a generated image).
+    #[serde(deserialize_with = "null_as_zero")]
     pub image_output_tokens: u64,
+}
+
+fn null_as_zero<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    use serde::Deserialize as _;
+    Ok(Option::<u64>::deserialize(d)?.unwrap_or_default())
 }
 
 impl Usage {
@@ -122,7 +135,9 @@ pub struct Pricing {
     pub input: f64,
     /// Output.
     pub output: f64,
-    /// Prompt-cache writes.
+    /// Prompt-cache writes. One rate covers every write of a call: the 5-minute and
+    /// the 1-hour lifetime are priced differently, so an app that mixes them in one
+    /// request prices the two parts from its own reading of the answer.
     pub cache_write: f64,
     /// Prompt-cache reads.
     pub cache_read: f64,
@@ -306,8 +321,9 @@ impl Timeouts {
 }
 
 /// Why a call produced no answer. `Display` never includes the request, the answer
-/// or the provider's free-text message (see [`Error::provider_message`]).
-#[derive(Debug, thiserror::Error)]
+/// or the provider's free-text message (see [`Error::provider_message`]), and neither
+/// does `Debug`.
+#[derive(thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
     /// The provider answered with an error status.
@@ -349,6 +365,37 @@ pub enum Error {
     /// The client or the request is not allowed by the client's configuration.
     #[error("configuration: {0}")]
     Config(String),
+}
+
+impl fmt::Debug for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Api {
+                status,
+                kind,
+                message: _,
+                request_id,
+                retry_after,
+                retryable,
+            } => f
+                .debug_struct("Api")
+                .field("status", status)
+                .field("kind", kind)
+                .field("request_id", request_id)
+                .field("retry_after", retry_after)
+                .field("retryable", retryable)
+                .finish_non_exhaustive(),
+            Self::Blocked { code, message: _ } => f
+                .debug_struct("Blocked")
+                .field("code", code)
+                .finish_non_exhaustive(),
+            Self::Transport(t) => f.debug_tuple("Transport").field(t).finish(),
+            Self::Stream(m) => f.debug_tuple("Stream").field(m).finish(),
+            Self::Decode(m) => f.debug_tuple("Decode").field(m).finish(),
+            Self::Denied(m) => f.debug_tuple("Denied").field(m).finish(),
+            Self::Config(m) => f.debug_tuple("Config").field(m).finish(),
+        }
+    }
 }
 
 /// A transport failure's class.

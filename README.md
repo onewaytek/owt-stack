@@ -4225,8 +4225,9 @@ built once, kept in the app's state, and share the same transport rules:
   Batches, no Files).
 - **Host allow-list.** The base URL is an https origin (no path) on an allowed host:
   `api.anthropic.com` or `api.openai.com` unless `allowed_hosts` replaces the list.
-  `allow_loopback_http()` admits `http://127.0.0.1:port` for a local stand-in.
-  Redirects are never followed.
+  `allow_loopback_http()` admits `http://127.0.0.1:port` for a local stand-in (also
+  one named by `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL`: without the call, `build`
+  refuses it). Redirects are never followed.
 - **Retries.** 408, 409, 429, 529, 5xx and transport errors, `Retry::default()` (two
   retries, jittered exponential backoff from 500 ms to 8 s). `retry-after` and
   `retry-after-ms` are honoured up to `max_retry_after` (60 s); a longer wait comes
@@ -4241,12 +4242,14 @@ built once, kept in the app's state, and share the same transport rules:
   label, request id, message id, attempts, latency, tokens and stop reason. Prompts,
   answers, images and the key are never logged, and `Debug` of every request and
   response type shows counts only. `Error`'s `Display` is the status and the
-  provider's error type (`429 rate_limit_error`); the provider's own message, which
-  may echo the request, is behind `Error::provider_message()`.
+  provider's error type (`429 rate_limit_error`), kept only when it is a short
+  identifier; the provider's own message, which may echo the request, is behind
+  `Error::provider_message()` and in neither `Display` nor `Debug`.
 - **Hooks for the app's policy.** An `Observer` can refuse a call before it is sent
   (`admit`: budgets, quotas, consent; the call fails with `Error::Denied`) and gets a
   `CallRecord` after every call (`record`: ledgers, audit). `Usage::cost_usd` prices a
-  call at rates the app supplies.
+  call at rates the app supplies, with one `cache_write` rate for all of a call's
+  cache writes (the 5-minute and 1-hour lifetimes are priced differently).
 
 Each client's `from_env()` returns its builder configured from the variables the
 providers' own SDKs read, so the rest of the builder stays available

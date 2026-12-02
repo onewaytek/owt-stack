@@ -14,6 +14,12 @@ use crate::{CallInfo, CallRecord, Error, Fake, Observer, Provider, Retry, Timeou
 /// Loopback hosts [`Builder::allow_loopback_http`] admits over plain http.
 const LOOPBACK: &[&str] = &["127.0.0.1", "localhost", "[::1]"];
 
+/// The most of an error answer's body the client reads.
+const ERROR_BODY_MAX: usize = 64 * 1024;
+
+/// The longest error type or code the client keeps.
+const CODE_MAX: usize = 64;
+
 /// Builds an [`Anthropic`](crate::Anthropic), [`OpenAiResponses`](crate::OpenAiResponses)
 /// or [`OpenAiImages`](crate::OpenAiImages) client. `C` is the client it builds.
 ///
@@ -32,8 +38,9 @@ const LOOPBACK: &[&str] = &["127.0.0.1", "localhost", "[::1]"];
 /// | `LLM_ALLOWED_HOSTS` | all | Comma-separated hosts replacing the provider's own allow-list. |
 ///
 /// A base URL on another host needs that host in `LLM_ALLOWED_HOSTS`: the allow-list
-/// is never widened by the base URL itself. An empty variable counts as unset. Errors
-/// name the variable, never its value.
+/// is never widened by the base URL itself. A loopback http base URL is read here and
+/// refused by `build` unless [`Builder::allow_loopback_http`] is called. An empty
+/// variable counts as unset. Errors name the variable, never its value.
 #[must_use]
 pub struct Builder<C> {
     pub(crate) provider: Provider,
@@ -108,7 +115,9 @@ impl<C> Builder<C> {
                 url = url.strip_suffix("/v1").unwrap_or(url);
             }
             let url = url.to_owned();
-            origin(&url, &builder.hosts, builder.loopback)
+            // Loopback http passes here, so the caller can still opt in; `core`
+            // checks the origin again against the builder's final settings.
+            origin(&url, &builder.hosts, true)
                 .map_err(|e| Error::Config(format!("{url_var}: {}", config_message(e))))?;
             builder.base_url = url;
         }
@@ -467,7 +476,12 @@ impl Core {
         }
         let (after_ms, after_secs, should) =
             (h("retry-after-ms"), h("retry-after"), h("x-should-retry"));
-        let text = response.text().await.unwrap_or_default();
+        let within = if stream {
+            self.timeouts.stream_idle
+        } else {
+            timeout.unwrap_or(self.timeouts.request)
+        };
+        let text = error_body(response, within).await;
         Err(failure(
             status,
             &text,
@@ -513,6 +527,36 @@ fn faked(
     ))
 }
 
+/// An error answer's body: at most [`ERROR_BODY_MAX`] bytes, and what arrived within
+/// `within`.
+async fn error_body(mut response: reqwest::Response, within: Duration) -> String {
+    let mut buf: Vec<u8> = Vec::new();
+    let read = async {
+        while buf.len() < ERROR_BODY_MAX {
+            match response.chunk().await {
+                Ok(Some(chunk)) => buf.extend_from_slice(&chunk),
+                _ => break,
+            }
+        }
+    };
+    let _ = tokio::time::timeout(within, read).await;
+    buf.truncate(ERROR_BODY_MAX);
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// A provider's error type or code as an identifier safe to show and log: short, and
+/// of letters, digits, `_`, `-` and `.` only. Anything else is dropped.
+pub(crate) fn code(v: &Value) -> Option<String> {
+    v.as_str()
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= CODE_MAX
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        })
+        .map(str::to_owned)
+}
+
 /// The class of a reqwest error.
 pub(crate) fn transport(e: &reqwest::Error) -> Transport {
     if e.is_timeout() {
@@ -536,10 +580,7 @@ fn failure(
 ) -> Failure {
     let json: Value = serde_json::from_str(text).unwrap_or_default();
     let error = &json["error"];
-    let kind = error["code"]
-        .as_str()
-        .or_else(|| error["type"].as_str())
-        .map(str::to_owned);
+    let kind = code(&error["code"]).or_else(|| code(&error["type"]));
     let message = error["message"]
         .as_str()
         .map(|m| m.chars().take(300).collect());
@@ -548,7 +589,7 @@ fn failure(
         .map(|ms| ms / 1000.0)
         .or_else(|| retry_after.and_then(|v| v.trim().parse::<f64>().ok()))
         .filter(|s| s.is_finite() && *s >= 0.0)
-        .map(Duration::from_secs_f64);
+        .and_then(|s| Duration::try_from_secs_f64(s).ok());
     let retryable = matches!(status, 408 | 409 | 429 | 529) || (500..600).contains(&status);
     Failure {
         error: Error::Api {
@@ -697,6 +738,72 @@ mod tests {
         );
         assert!(origin("http://[::1]:9", &hosts(), true).is_ok());
         assert!(origin("http://10.0.0.1:8080", &hosts(), true).is_err());
+    }
+
+    #[test]
+    fn a_loopback_base_url_from_the_environment_needs_the_opt_in() {
+        let env = vars(&[
+            ("ANTHROPIC_API_KEY", "sk-a"),
+            ("ANTHROPIC_BASE_URL", "http://127.0.0.1:8080"),
+        ]);
+        let b = Builder::from_vars(crate::Anthropic::builder, &env).unwrap();
+        assert!(matches!(b.build(), Err(Error::Config(_))));
+        let b = Builder::from_vars(crate::Anthropic::builder, &env).unwrap();
+        assert!(b.allow_loopback_http().build().is_ok());
+        let elsewhere = vars(&[
+            ("ANTHROPIC_API_KEY", "sk-a"),
+            ("ANTHROPIC_BASE_URL", "http://10.0.0.1:8080"),
+        ]);
+        assert!(Builder::from_vars(crate::Anthropic::builder, &elsewhere).is_err());
+    }
+
+    #[test]
+    fn an_absurd_retry_after_is_ignored_not_a_panic() {
+        for huge in ["1e300", "inf", "-1", "soon"] {
+            let f = failure(429, "", None, None, Some(huge), None);
+            assert_eq!(f.error.retry_after(), None, "{huge}");
+            let f = failure(429, "", None, Some(huge), None, None);
+            assert_eq!(f.error.retry_after(), None, "{huge}");
+        }
+    }
+
+    #[test]
+    fn an_error_shows_an_identifier_never_the_providers_text() {
+        let f = failure(
+            400,
+            r#"{"error":{"type":"invalid_request_error","message":"echo: the secret prompt"}}"#,
+            Some("req_1".into()),
+            None,
+            None,
+            None,
+        );
+        let shown = format!("{} {:?}", f.error, f.error);
+        assert!(shown.contains("invalid_request_error"), "{shown}");
+        assert!(shown.contains("req_1"), "{shown}");
+        assert!(!shown.contains("secret"), "{shown}");
+        assert_eq!(f.error.provider_message(), Some("echo: the secret prompt"));
+        let blocked = Error::Blocked {
+            code: "moderation_blocked".into(),
+            message: Some("the secret prompt".into()),
+        };
+        assert!(!format!("{blocked:?}").contains("secret"));
+
+        // A type or code that is not an identifier is dropped, not shown.
+        let long = "x".repeat(CODE_MAX + 1);
+        for kind in ["the secret prompt", "a/b", long.as_str()] {
+            let body = format!(r#"{{"error":{{"code":"{kind}","type":"api_error"}}}}"#);
+            let f = failure(500, &body, None, None, None, None);
+            assert_eq!(f.error.to_string(), "500 api_error", "{kind}");
+        }
+        let f = failure(
+            500,
+            r#"{"error":{"type":"not an id"}}"#,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(f.error.to_string(), "500 error");
     }
 
     #[test]

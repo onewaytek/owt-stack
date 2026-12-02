@@ -340,8 +340,8 @@ impl Assembler {
             }
             "message_stop" => self.done = true,
             "error" => {
-                let kind = v["error"]["type"].as_str().unwrap_or("error");
-                return Err(Error::Stream(kind.to_owned()));
+                let kind = crate::http::code(&v["error"]["type"]);
+                return Err(Error::Stream(kind.unwrap_or_else(|| "error".into())));
             }
             _ => {}
         }
@@ -687,7 +687,7 @@ impl Block {
 }
 
 /// Where an image block's image is.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ImageSource {
     /// Inline.
@@ -702,6 +702,17 @@ pub enum ImageSource {
         /// The URL.
         url: String,
     },
+}
+
+impl fmt::Debug for ImageSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Base64 { media_type, data } => {
+                write!(f, "Base64({media_type}, {} base64 chars)", data.len())
+            }
+            Self::Url { .. } => f.write_str("Url"),
+        }
+    }
 }
 
 /// A prompt-cache breakpoint.
@@ -980,6 +991,48 @@ mod tests {
         .unwrap();
         let shown = format!("{req:?} {r:?} {:?}", req.messages[0]);
         assert!(!shown.contains("secret"), "{shown}");
+        let inline = ImageSource::Base64 {
+            media_type: "image/png".into(),
+            data: "c2VjcmV0".into(),
+        };
+        let linked = ImageSource::Url {
+            url: "https://files.example/secret.png".into(),
+        };
+        let shown = format!("{inline:?} {linked:?}");
+        assert!(
+            !shown.contains("c2VjcmV0") && !shown.contains("secret"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn null_and_missing_usage_counts_read_as_zero() {
+        let r: MessagesResponse = serde_json::from_value(json!({
+            "id": "msg_1",
+            "usage": {"input_tokens": 3, "output_tokens": 4,
+                      "cache_creation_input_tokens": null, "cache_read_input_tokens": null,
+                      "server_tool_use": null, "service_tier": "standard"},
+        }))
+        .unwrap();
+        assert_eq!(
+            r.usage,
+            Usage {
+                input_tokens: 3,
+                output_tokens: 4,
+                ..Usage::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_stream_error_shows_an_identifier_only() {
+        let err = Assembler::default()
+            .event(
+                "data: {\"type\":\"error\",\"error\":{\"type\":\"the secret prompt\"}}\n\n",
+                &mut |_: &str| {},
+            )
+            .unwrap_err();
+        assert_eq!(err.to_string(), "stream: error");
     }
 
     #[test]

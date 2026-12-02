@@ -281,6 +281,49 @@ async fn a_slow_answer_times_out() {
     assert!(matches!(e, Error::Transport(Transport::Timeout)), "{e:?}");
 }
 
+/// A stand-in that answers one request with `head` and then holds the connection
+/// open, never finishing the body.
+async fn stalling_server(head: &'static str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 16 * 1024];
+        let _ = socket.read(&mut buf).await;
+        socket.write_all(head.as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn a_streamed_call_does_not_wait_on_a_stalled_error_body() {
+    let base = stalling_server(
+        "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\n\
+         request-id: req_stalled\r\ncontent-length: 4096\r\n\r\n{\"error\":",
+    )
+    .await;
+    let c = Anthropic::builder("k")
+        .base_url(&base)
+        .allow_loopback_http()
+        .retry(Retry::none())
+        .timeouts(Timeouts {
+            stream_idle: Duration::from_millis(200),
+            ..Timeouts::messages()
+        })
+        .build()
+        .unwrap();
+    let (request, mut on_text) = (request(), |_: &str| {});
+    let call = c.stream(&request, &mut on_text);
+    let e = tokio::time::timeout(Duration::from_secs(10), call)
+        .await
+        .expect("the call ends once the idle timeout passes")
+        .unwrap_err();
+    assert_eq!(e.status(), Some(400));
+    assert_eq!(e.to_string(), "400 error");
+}
+
 #[tokio::test]
 async fn redirects_are_not_followed() {
     let mut moved = reply(307, &json!({}));
