@@ -162,6 +162,12 @@ async fn control(admin: &PgConnectOptions) -> Result<PgConnection, sqlx::Error> 
     Ok(conn)
 }
 
+/// Serializes owner-role changes across test processes for the transaction: every
+/// `create_owned` and its drop update the database's ACL row (`GRANT CREATE ON
+/// DATABASE`, `DROP OWNED`), and Postgres refuses concurrent updates of one catalog
+/// tuple ("tuple concurrently updated").
+const ROLE_LOCK: &str = "SELECT pg_advisory_xact_lock(7421983115203111)";
+
 /// End the sessions whose `application_name` is `name`, then drop the schema.
 async fn drop_schema(conn: &mut PgConnection, name: &str) -> Result<(), sqlx::Error> {
     sqlx::query(
@@ -186,7 +192,12 @@ async fn drop_schema(conn: &mut PgConnection, name: &str) -> Result<(), sqlx::Er
             .fetch_one(&mut *conn)
             .await?;
     if owned {
+        // One role change at a time across test processes: they all touch the
+        // database's ACL row, and concurrent updates of one catalog tuple fail.
+        sqlx::query("BEGIN").execute(&mut *conn).await?;
+        let mut done = true;
         for sql in [
+            ROLE_LOCK.to_owned(),
             format!("REASSIGN OWNED BY {name} TO CURRENT_USER"),
             format!("DROP OWNED BY {name}"),
             format!("DROP ROLE {name}"),
@@ -196,9 +207,12 @@ async fn drop_schema(conn: &mut PgConnection, name: &str) -> Result<(), sqlx::Er
                 .await
             {
                 eprintln!("owt-test: role {name} not dropped: {e}");
+                done = false;
                 break;
             }
         }
+        let end = if done { "COMMIT" } else { "ROLLBACK" };
+        sqlx::query(end).execute(&mut *conn).await?;
     }
     Ok(())
 }
@@ -313,13 +327,17 @@ impl TestSchema {
                 .await
                 .expect("the server names its database");
             let database = database.replace('"', "\"\"");
+            // In one transaction under the role lock (see `drop_schema`).
             for sql in [
+                "BEGIN".to_owned(),
+                ROLE_LOCK.to_owned(),
                 format!(
                     "CREATE ROLE {name} NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB"
                 ),
                 format!("GRANT {name} TO CURRENT_USER"),
                 format!("GRANT CREATE ON DATABASE \"{database}\" TO {name}"),
                 format!("CREATE SCHEMA {name} AUTHORIZATION {name}"),
+                "COMMIT".to_owned(),
             ] {
                 sqlx::query(sqlx::AssertSqlSafe(sql))
                     .execute(&mut conn)
