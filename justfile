@@ -83,14 +83,16 @@ audit:
     done <<<"$locks"
     exit "$status"
 
-# The deploy and environment scripts against a stand-in `oc`, and the workflows' shell
-# (bash and git only; no cluster, no network, no Rust).
+# The deploy and environment scripts against a stand-in `oc`, the workflows' shell and
+# owt.just's `audit` against a stand-in `cargo` (bash, git, just and awk only; no
+# cluster, no network, no Rust).
 templates:
     bash templates/openshift/apply-test.sh
     bash templates/openshift/env-test.sh
     bash scripts/bao-set-test.sh
     bash scripts/deploy-pin-test.sh
     bash scripts/housekeeping-test.sh
+    bash scripts/owt-audit-test.sh
     bash scripts/rust-ci-test.sh
     bash scripts/template-drift-test.sh
 
@@ -106,13 +108,15 @@ chart *cases:
 # template, passes and refuses what commitlint does (scripts/pre-push-test.sh), uses no
 # syntax newer than bash 3.2 (macOS's /bin/bash), and has commitlint.config.mjs's header
 # limit; scripts/template-drift.sh keeps to bash 3.2 too. The app scaffolding's copies
-# of owt-stack's own files (the toolchain pin, the audit ignores) are those files.
+# of owt-stack's own files (the toolchain pin, the audit ignores) are those files, and
+# every audit ignore names its crate (owt.just's `audit` applies it by that crate).
 ci-config:
     diff -u commitlint.config.mjs <(sed -n "/<<'JS'$/,/^ *JS$/p" .github/workflows/conventional-commits.yml | sed '1d;$d' | sed 's/^          //')
     bash scripts/renovate-test.sh
     diff -u .githooks/pre-push templates/githooks/pre-push
     diff -u rust-toolchain.toml templates/rust-toolchain.toml
     diff -u .cargo/audit.toml templates/owt-audit.toml
+    ! grep -nE '^[[:space:]]*"RUSTSEC-[0-9]{4}-[0-9]{4}",[[:space:]]*(#[[:space:]]*)?$' .cargo/audit.toml
     bash scripts/pre-push-test.sh
     ! grep -nE ',,}|\^\^}|declare -[aAlu]*A|mapfile|readarray|\$\{[A-Za-z_]+@|\|&|&>>|coproc|;;&|;&$' .githooks/pre-push scripts/pre-push-test.sh scripts/template-drift.sh
     grep -q "^header_max=$(sed -n 's/.*"header-max-length": \[2, "always", \([0-9]*\)\].*/\1/p' commitlint.config.mjs)$" .githooks/pre-push

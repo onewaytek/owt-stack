@@ -8,8 +8,16 @@
 # file stays owt-stack's verbatim. `just hooks` installs it
 # (`git config core.hooksPath .githooks`); `git push --no-verify` skips it.
 #
-# The commits checked are those of each pushed ref that origin/main does not have.
+# The commits checked are those each push adds: for a ref the remote has, the commits
+# between its remote and local objects; for a new ref, those on no remote-tracking ref.
+# A push to a branch with history (rc) never lints what the remote already holds. Run
+# by hand, the current branch's commits on no remote-tracking ref.
 # `.githooks/pre-push --lint` reads one message on stdin and lints it alone.
+#
+# The pre-push.d/ scripts run without the repository-scoped variables git exports to a
+# hook (GIT_DIR, GIT_INDEX_FILE, GIT_WORK_TREE, ...: `git rev-parse --local-env-vars`),
+# so one that builds a throwaway repository in a temporary directory writes there and
+# not into this one. They start at the top of the work tree, where git runs the hook.
 #
 # owt-stack ships this file twice, as .githooks/pre-push and templates/githooks/pre-push;
 # `just ci-config` keeps the two identical and runs scripts/pre-push-test.sh.
@@ -108,23 +116,39 @@ else
     echo "pre-push: no cargo here; formatting not checked" >&2
 fi
 
-# git writes one line per pushed ref: a deletion's local object is all zeros. Run by
-# hand (nothing on stdin), the current branch. The lines are kept for pre-push.d/.
+# git writes one line per pushed ref: <local ref> <local sha> <remote ref> <remote sha>,
+# a deletion's local object and a new ref's remote object all zeros. Run by hand
+# (nothing on stdin), the current branch. The lines are kept for pre-push.d/.
 refs=
 if ! [ -t 0 ]; then
     refs=$(cat)
 fi
-pushed=()
-while read -r _ local_sha _ _; do
-    if [ -n "${local_sha:-}" ] && [ -n "${local_sha//0/}" ]; then
-        pushed+=("$local_sha")
+zero() { [ -z "${1//0/}" ]; }
+# One `git rev-list` range per pushed ref, a line each.
+ranges=
+while read -r _ local_sha _ remote_sha; do
+    [ -n "${local_sha:-}" ] || continue
+    zero "$local_sha" && continue
+    if [ -n "${remote_sha:-}" ] && ! zero "$remote_sha" &&
+        git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+        ranges+="$remote_sha..$local_sha"$'\n'
+    else
+        # A new ref, or a remote object this clone has not fetched (a force push over
+        # someone else's commits): what no remote-tracking ref has.
+        ranges+="$local_sha --not --remotes"$'\n'
     fi
 done <<<"$refs"
-[ "${#pushed[@]}" -gt 0 ] || pushed=(HEAD)
+[ -n "$refs" ] || ranges="HEAD --not --remotes"
 
-if git rev-parse -q --verify origin/main >/dev/null; then
-    for tip in "${pushed[@]}"; do
-        for commit in $(git rev-list "origin/main..$tip"); do
+if [ -z "$ranges" ]; then
+    : # deletions only
+elif [[ $ranges == *--remotes* ]] && [ -z "$(git for-each-ref --count=1 refs/remotes)" ]; then
+    echo "pre-push: no remote-tracking refs; new commit messages not checked" >&2
+else
+    while IFS= read -r range; do
+        [ -n "$range" ] || continue
+        # A range is one word or three (unquoted on purpose).
+        for commit in $(git rev-list $range); do
             problems=$(git log -1 --format=%B "$commit" | lint)
             if [ -n "$problems" ]; then
                 echo "pre-push: commit $(git log -1 --format='%h %s' "$commit"):" >&2
@@ -132,13 +156,14 @@ if git rev-parse -q --verify origin/main >/dev/null; then
                 status=1
             fi
         done
-    done
-else
-    echo "pre-push: no origin/main; commit messages not checked" >&2
+    done <<<"$ranges"
 fi
 
 # The app's own checks: each executable in pre-push.d/ beside this file, in the
-# shell's (name) order; one that fails refuses the push, and the rest still run.
+# shell's (name) order; one that fails refuses the push, and the rest still run. They
+# run without git's repository-scoped variables (see the top of this file).
+# shellcheck disable=SC2046 # one variable name per word
+unset $(git rev-parse --local-env-vars)
 for ext in "$(dirname "$0")"/pre-push.d/*; do
     [ -f "$ext" ] && [ -x "$ext" ] || continue
     if ! { [ -z "$refs" ] || printf '%s\n' "$refs"; } | "$ext" "$@"; then
