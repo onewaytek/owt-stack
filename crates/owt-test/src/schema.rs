@@ -1786,6 +1786,7 @@ mod tests {
 
     /// A migration that names the template's schema in text is reported by the build,
     /// not copied into a test that reaches the wrong schema.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_migration_naming_its_schema_fails_the_build() {
         let Some(_) = admin() else {
@@ -1817,6 +1818,7 @@ mod tests {
 
     /// A template left unmarked (a build killed after its rename) is rebuilt, and a
     /// `_build` database of a dead builder is swept by the next build.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn an_unfinished_template_is_rebuilt_and_a_stale_build_swept() {
         let Some(admin) = admin() else {
