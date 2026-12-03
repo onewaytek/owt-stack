@@ -324,12 +324,15 @@ impl Csp {
     /// logged and how the route is bounded.
     ///
     /// # Panics
-    /// If `path` does not start with `/` or holds anything but ASCII letters, digits,
+    /// If `path` does not start with a single `/` (`//host` names another origin), has a
+    /// `.` or `..` segment, or holds anything but ASCII letters, digits,
     /// `-`, `_`, `.` and `/`.
     #[must_use]
     pub fn report_to(mut self, path: &str) -> Self {
         assert!(
             path.starts_with('/')
+                && !path.starts_with("//")
+                && !path.split('/').any(|seg| matches!(seg, "." | ".."))
                 && path.len() <= 128
                 && path
                     .bytes()

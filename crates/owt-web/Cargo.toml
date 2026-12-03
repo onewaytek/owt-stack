@@ -32,6 +32,7 @@ unicode-normalization.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+futures.workspace = true
 proptest.workspace = true
 http-body-util.workspace = true
 tracing.workspace = true

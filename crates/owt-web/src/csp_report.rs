@@ -35,6 +35,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 use axum::Router;
 use axum::extract::{Request, State};
@@ -54,6 +55,13 @@ pub const PER_MINUTE: u32 = 60;
 
 /// Violations logged from one request; the rest are counted, not logged.
 pub const LOGGED_PER_REQUEST: usize = 10;
+
+/// The longest a report body may take to arrive; the route sits outside
+/// [`Limits`](crate::limits::Limits), so a client that stalls mid-body is cut here.
+pub(crate) const BODY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The longest origin logged as `blocked`; a longer one is `other`.
+const ORIGIN_MAX: usize = 100;
 
 /// The endpoint name `report-to` and `Reporting-Endpoints` share.
 pub(crate) const GROUP: &str = "csp";
@@ -79,6 +87,7 @@ impl Limiter {
         // Forget clients whose budgets have refilled, every so often.
         if self.calls.fetch_add(1, Ordering::Relaxed) % 1024 == 1023 {
             self.clients.retain_recent();
+            self.clients.shrink_to_fit();
         }
         self.clients.check_key(&client_key(address)).is_ok()
     }
@@ -112,8 +121,9 @@ async fn receive(State(limiter): State<Arc<Limiter>>, req: Request) -> StatusCod
         "application/csp-report" | "application/json" => false,
         _ => return StatusCode::UNSUPPORTED_MEDIA_TYPE,
     };
-    let Ok(bytes) = axum::body::to_bytes(body, BODY_BYTES).await else {
-        return StatusCode::PAYLOAD_TOO_LARGE;
+    let bytes = match read_body(body, BODY_BYTES, BODY_TIMEOUT).await {
+        Ok(bytes) => bytes,
+        Err(status) => return status,
     };
     let Ok(json) = serde_json::from_slice::<Value>(&bytes) else {
         return StatusCode::BAD_REQUEST;
@@ -125,6 +135,20 @@ async fn receive(State(limiter): State<Arc<Limiter>>, req: Request) -> StatusCod
     };
     log(&violations);
     StatusCode::NO_CONTENT
+}
+
+/// The body, at most `limit` bytes (counted as it arrives, never buffered past it),
+/// within `timeout`: a 413 over the limit or for a broken upload, a 408 for a stalled one.
+async fn read_body(
+    body: axum::body::Body,
+    limit: usize,
+    timeout: Duration,
+) -> Result<axum::body::Bytes, StatusCode> {
+    match tokio::time::timeout(timeout, axum::body::to_bytes(body, limit)).await {
+        Ok(Ok(bytes)) => Ok(bytes),
+        Ok(Err(_)) => Err(StatusCode::PAYLOAD_TOO_LARGE),
+        Err(_) => Err(StatusCode::REQUEST_TIMEOUT),
+    }
 }
 
 /// One violation, sanitized for the log.
@@ -234,7 +258,12 @@ fn blocked_source(raw: &str) -> String {
     }
     match url::Url::parse(raw) {
         Ok(u) if matches!(u.scheme(), "http" | "https" | "ws" | "wss") && u.has_host() => {
-            u.origin().ascii_serialization()
+            let origin = u.origin().ascii_serialization();
+            if origin.len() <= ORIGIN_MAX {
+                origin
+            } else {
+                "other".to_owned()
+            }
         }
         Ok(u) if u.scheme().len() <= 24 => format!("{}:", u.scheme()),
         _ => "other".to_owned(),
@@ -246,6 +275,10 @@ fn document_path(raw: &str) -> String {
     let Ok(u) = url::Url::parse(raw) else {
         return "unknown".to_owned();
     };
+    // Only a web page has a path worth logging; an opaque one (`data:`) holds anything.
+    if !matches!(u.scheme(), "http" | "https") {
+        return "unknown".to_owned();
+    }
     let mut path = crate::csrf::masked_path(u.path());
     if path.len() > 200 {
         // A URL's path is ASCII (percent-encoded), so any index is a boundary.
@@ -280,6 +313,8 @@ mod tests {
         assert_eq!(blocked_source(""), "none");
         assert_eq!(blocked_source("not a url at all"), "other");
         assert_eq!(blocked_source("INLINE<script>"), "other");
+        let long = format!("https://{}.test/x", "a".repeat(ORIGIN_MAX));
+        assert_eq!(blocked_source(&long), "other");
     }
 
     #[test]
@@ -293,6 +328,11 @@ mod tests {
             "/reset/{masked}"
         );
         assert_eq!(document_path("garbage"), "unknown");
+        assert_eq!(
+            document_path("data:text/html,x\ndisposition=report"),
+            "unknown"
+        );
+        assert_eq!(document_path("https://app.test/a%0Ab"), "/{masked}");
         let long = format!("https://app.test/{}", "a/".repeat(300));
         assert!(document_path(&long).len() <= 200 + '…'.len_utf8());
     }
@@ -340,5 +380,21 @@ mod tests {
         assert_eq!(v[0].blocked, "inline");
         assert_eq!(v[0].document, "/");
         assert_eq!(v[0].disposition, "report");
+    }
+
+    #[tokio::test]
+    async fn a_stalled_body_times_out_and_an_oversized_one_is_refused() {
+        let stalled = axum::body::Body::from_stream(futures::stream::pending::<
+            Result<axum::body::Bytes, std::io::Error>,
+        >());
+        assert_eq!(
+            read_body(stalled, 1024, Duration::from_millis(50)).await,
+            Err(StatusCode::REQUEST_TIMEOUT)
+        );
+        let big = axum::body::Body::from(vec![0u8; 2048]);
+        assert_eq!(
+            read_body(big, 1024, Duration::from_secs(5)).await,
+            Err(StatusCode::PAYLOAD_TOO_LARGE)
+        );
     }
 }

@@ -218,3 +218,11 @@ async fn a_client_over_its_budget_gets_429() {
 fn a_report_path_that_could_break_the_header_panics() {
     let _ = Csp::new().report_to("/r\"; script-src *");
 }
+
+#[test]
+fn a_report_path_on_another_origin_or_with_dot_segments_panics() {
+    for path in ["//evil.test/r", "/a/../b", "/./r", "r"] {
+        let caught = std::panic::catch_unwind(|| Csp::new().report_to(path));
+        assert!(caught.is_err(), "{path} was accepted");
+    }
+}
