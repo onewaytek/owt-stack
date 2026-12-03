@@ -343,12 +343,13 @@ pub enum Error {
         retryable: bool,
     },
     /// The image provider's safety system declined (or the answer held no image).
+    /// The provider's message is never kept: it may echo the prompt.
     #[error("blocked by the provider: {code}")]
     Blocked {
         /// `moderation_blocked`, `content_policy_violation`, `no_image`, …
         code: String,
-        /// The provider's message, clipped. Never in `Display`.
-        message: Option<String>,
+        /// The usage a billed answer reported (a 200 without an image), else `None`.
+        usage: Option<Usage>,
     },
     /// The provider could not be reached, or did not answer in time.
     #[error("transport: {0}")]
@@ -385,10 +386,11 @@ impl fmt::Debug for Error {
                 .field("retry_after", retry_after)
                 .field("retryable", retryable)
                 .finish_non_exhaustive(),
-            Self::Blocked { code, message: _ } => f
+            Self::Blocked { code, usage } => f
                 .debug_struct("Blocked")
                 .field("code", code)
-                .finish_non_exhaustive(),
+                .field("usage", usage)
+                .finish(),
             Self::Transport(t) => f.debug_tuple("Transport").field(t).finish(),
             Self::Stream(m) => f.debug_tuple("Stream").field(m).finish(),
             Self::Decode(m) => f.debug_tuple("Decode").field(m).finish(),
@@ -464,7 +466,17 @@ impl Error {
     #[must_use]
     pub fn provider_message(&self) -> Option<&str> {
         match self {
-            Self::Api { message, .. } | Self::Blocked { message, .. } => message.as_deref(),
+            Self::Api { message, .. } => message.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The usage a failed call was billed for, as reported: an [`Error::Blocked`]
+    /// `no_image` answer's usage.
+    #[must_use]
+    pub fn usage(&self) -> Option<Usage> {
+        match self {
+            Self::Blocked { usage, .. } => *usage,
             _ => None,
         }
     }

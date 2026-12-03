@@ -48,7 +48,7 @@ each app needs to adopt it.
 | Test double | `Fake`: scripted replies (text, JSON, refusal, `max_tokens`, 429/529, moderation block, image), a fallback closure, every request recorded (path, body, header names) | Its fixtures, its own deterministic "offline" model for dev mode |
 | OpenAI text | `OpenAiResponses::responses(&ResponsesRequest)`: `instructions`, text `input`, `previous_response_id`, a strict `json_schema` (`text.format`), `max_output_tokens`; the answer's `output_text` parts joined, `json::<T>()`, `refusal()`, `incomplete_reason()`, the response id, usage (cached input as cache reads) | Prompts, models, schemas, what an incomplete or refused answer means |
 | Configuration | `from_env()` on each client: `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`, optional `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL`, `OPENAI_ORG_ID`, `LLM_ALLOWED_HOSTS`; returns the builder | Anything else it configures, other variable names (by calling the builder itself) |
-| OpenAI images | `OpenAiImages::images(&ImageRequest)`: generations, or edits when the request carries input images; base64 decoded; usage including image tokens; moderation blocks as `Error::Blocked` | Prompt text, size/quality choices, estimated usage when none is reported |
+| OpenAI images | `OpenAiImages::images(&ImageRequest)`: generations, or edits when the request carries input images; base64 decoded; usage including image tokens; safety declines as `Error::Blocked` (a 4xx whose code, type or message names the safety system or the content policy, matched by the public `openai::is_safety_decline`; the message is never kept); a 200 without an image as `Blocked { code: "no_image", usage }` with the reported usage, also in the `CallRecord` | Prompt text, size/quality choices, estimated usage when none is reported |
 | Moderation | none | The app (a moderation call of its own, a vision check) |
 | PHI rules | The guarantees above (closed endpoints, no bodies in logs, no betas on request) | Which data may be sent, audit of each call, BAA scope |
 
@@ -71,7 +71,8 @@ owt_llm
 │               OutputConfig, Effort, Format, MessagesResponse, StopReason, StopDetails,
 │               API_VERSION}
 ├── openai::{ResponsesRequest, ResponsesResponse,
-│            ImageRequest, InputImage, ImageResponse, GeneratedImage}
+│            ImageRequest, InputImage, ImageResponse, GeneratedImage,
+│            is_safety_decline}
 ├── Retry, Timeouts            policies with defaults
 ├── Observer, CallInfo, CallRecord, CallLog (an Observer that keeps records, for tests)
 ├── Usage, Pricing, Provider
@@ -130,7 +131,9 @@ adds no dependency beyond `base64`.
   decode failure's position. A JSON decode error never quotes the body (serde's
   messages can include values). The provider's own message (useful in development,
   possibly echoing input) is kept, clipped to 300 characters, behind
-  `Error::provider_message()`.
+  `Error::provider_message()`, except on `Error::Blocked`: a safety decline's message
+  is matched to classify it and then dropped, since it is the likeliest to quote the
+  prompt.
 - `Debug` of `MessagesRequest`, `MessagesResponse`, `ImageRequest`, `ImageResponse`
   and the clients prints model, counts and ids only.
 
@@ -196,9 +199,10 @@ with the coordinator.
 
 - Vision: `Block::image_base64("image/jpeg", bytes)` plus a text block.
 - Image edits: `OpenAiImages::images` with input images; `Error::Blocked` replaces
-  sniffing the error body for `moderation_blocked`, and `ImageResponse::usage`
-  replaces its own usage parser. An estimated usage for answers that report none, and
-  any other image provider, stay in the app.
+  sniffing the error body for `moderation_blocked`, `safety` or `content_policy`, and
+  `ImageResponse::usage` (or `Error::usage()` for a 200 without an image) replaces its
+  own usage parser. An estimated usage for answers that report none, and any other
+  image provider, stay in the app.
 
 ### An app with image generation only
 

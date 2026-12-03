@@ -782,11 +782,6 @@ mod tests {
         assert!(shown.contains("req_1"), "{shown}");
         assert!(!shown.contains("secret"), "{shown}");
         assert_eq!(f.error.provider_message(), Some("echo: the secret prompt"));
-        let blocked = Error::Blocked {
-            code: "moderation_blocked".into(),
-            message: Some("the secret prompt".into()),
-        };
-        assert!(!format!("{blocked:?}").contains("secret"));
 
         // A type or code that is not an identifier is dropped, not shown.
         let long = "x".repeat(CODE_MAX + 1);
