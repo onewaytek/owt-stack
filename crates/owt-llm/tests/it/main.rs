@@ -448,6 +448,9 @@ async fn logs_carry_ids_and_tokens_never_bodies_or_the_key() {
         .with_max_level(tracing::Level::DEBUG)
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
+    // Sibling tests run in parallel with no subscriber, so tracing may already have cached
+    // these callsites as never enabled; recompute interest now that this one is set.
+    tracing::callsite::rebuild_interest_cache();
 
     let fake = Fake::new();
     fake.push(FakeReply::text("the patient's secret answer").usage(Usage {
