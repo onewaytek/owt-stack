@@ -229,7 +229,7 @@ fn logged_route(req: &Request) -> String {
 /// or short and with digits but under 8 bytes (`/items/42`, `/v2`). Anything else is
 /// masked: a long segment, an upper-case letter (base64url), a digit in 8 bytes or
 /// more, `@`, a percent escape or any other punctuation.
-fn masked_path(path: &str) -> String {
+pub(crate) fn masked_path(path: &str) -> String {
     path.split('/')
         .map(|seg| {
             let word = |b: u8| b.is_ascii_lowercase() || matches!(b, b'-' | b'_' | b'.');

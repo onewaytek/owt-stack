@@ -21,8 +21,9 @@
 //!
 //! The static files ([`Stack::assets`]) sit beside those routes, outside the session
 //! and the error pages, and also outside the limits and the timer: a static request
-//! has no deadline of its own and is absent from the duration metric. Then everything
-//! is wrapped in:
+//! has no deadline of its own and is absent from the duration metric. So does the
+//! violation report route of a [`Csp::report_to`] policy, which bounds its own body
+//! and rate. Then everything is wrapped in:
 //!
 //! 9. [`Csp`], which mints the nonce the pages read (none under [`Csp::static_policy`]),
 //!    and sends the policy with every response, the error pages and refusals included;
@@ -111,7 +112,8 @@ impl<T: SessionData> Stack<T> {
         self
     }
 
-    /// The content security policy.
+    /// The content security policy. Under [`Csp::report_to`], its report route is
+    /// mounted beside the routes, outside the session and the cross-origin check.
     pub fn csp(mut self, csp: Csp) -> Self {
         self.csp = csp;
         self
@@ -220,6 +222,8 @@ impl<T: SessionData> Stack<T> {
             Some(assets) => assets.mount(Router::new()).merge(pages),
             None => pages,
         };
+        // Outside the session and the cross-origin check; inside the policy and the span.
+        let app = app.merge(self.csp.reports());
         let app = app.layer(from_fn_with_state(self.csp, Csp::layer));
         let app = if self.no_store {
             app.layer(from_fn(headers::no_store_by_default))
