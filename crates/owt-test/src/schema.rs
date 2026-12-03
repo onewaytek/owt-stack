@@ -452,6 +452,7 @@ async fn while_in_use(conn: &mut PgConnection, sql: &str) -> Result<(), sqlx::Er
 
 /// Whether the database `name` exists.
 #[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 async fn database_exists(conn: &mut PgConnection, name: &str) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)")
         .bind(name)
