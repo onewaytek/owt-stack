@@ -68,7 +68,8 @@
 //! renames to the test's name, so the copy's schema, `search_path` and
 //! `current_schema()` are those of [`TestSchema::create`]. A migration therefore
 //! never names its schema (no `SET search_path = …` inside a function); the rename
-//! does not reach into function bodies.
+//! does not reach into function bodies; the build reads function bodies, `SET`s,
+//! defaults and constraints for the name and fails, naming them, when one is there.
 //!
 //! The key hashes the migrators the template names ([`Template::migrator`]), any
 //! further parts ([`Template::key`]), this crate's version and the owner mode: a
@@ -450,11 +451,28 @@ async fn while_in_use(conn: &mut PgConnection, sql: &str) -> Result<(), sqlx::Er
 }
 
 /// Whether the database `name` exists.
+#[cfg(test)]
 async fn database_exists(conn: &mut PgConnection, name: &str) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)")
         .bind(name)
         .fetch_one(conn)
         .await
+}
+
+/// Whether the template `name` is finished: it exists and is marked a template, the
+/// last step of a build (a build killed after its rename stops short of it).
+async fn template_ready(conn: &mut PgConnection, name: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1 AND datistemplate)",
+    )
+    .bind(name)
+    .fetch_one(conn)
+    .await
+}
+
+/// The advisory lock key of the template `name`: its last fifteen hex digits.
+fn template_lock(name: &str) -> i64 {
+    i64::from_str_radix(&name[name.len().saturating_sub(15)..], 16).unwrap_or_default()
 }
 
 /// Make sure the template database `name` exists, building it under an advisory lock
@@ -474,15 +492,20 @@ async fn ensure_template(
         .execute(&mut conn)
         .await
         .map_err(|e| e.to_string())?;
-    let lock = i64::from_str_radix(&name[name.len() - 15..], 16).unwrap_or_default();
+    let lock = template_lock(name);
     sqlx::query("SELECT pg_advisory_lock($1)")
         .bind(lock)
         .execute(&mut conn)
         .await
         .map_err(|e| format!("waiting for the build of {name}: {e}"))?;
-    let built = match database_exists(&mut conn, name).await {
+    let built = match template_ready(&mut conn, name).await {
         Ok(true) => Ok(()),
-        Ok(false) => build_template(&mut conn, admin, template, name, owner, tag).await,
+        // Under the lock, a database of this name that is no template is a build
+        // that was killed (or a template a sweep un-marked): it goes, and is rebuilt.
+        Ok(false) => match drop_database(&mut conn, name).await {
+            Ok(()) => build_template(&mut conn, admin, template, name, owner, tag).await,
+            Err(e) => Err(e.to_string()),
+        },
         Err(e) => Err(e.to_string()),
     };
     // Closing the session releases the lock as well, should the unlock fail.
@@ -597,6 +620,10 @@ async fn build_template(
         let _ = drop_database(conn, &build).await;
         return Err(e);
     }
+    if let Err(e) = reject_schema_names(admin, &build).await {
+        let _ = drop_database(conn, &build).await;
+        return Err(e);
+    }
     while_in_use(conn, &format!("ALTER DATABASE {build} RENAME TO {name}"))
         .await
         .map_err(|e| e.to_string())?;
@@ -628,6 +655,50 @@ async fn build_template(
         .await;
     sweep_templates(conn, &suite, tag, name, created).await;
     Ok(())
+}
+
+/// Fail when something the migrations made embeds [`TEMPLATE_SCHEMA`] as text: a
+/// function's body or `SET`, a default or a constraint. Each copy renames the schema,
+/// and the rename does not rewrite text, so a copy would reach the template's schema.
+async fn reject_schema_names(admin: &PgConnectOptions, build: &str) -> Result<(), String> {
+    // With the schema on the `search_path`, the catalog prints its own names
+    // unqualified, so a mention left in the text is the migration's.
+    let options = admin
+        .clone()
+        .database(build)
+        .options([("search_path", format!("{TEMPLATE_SCHEMA},public"))]);
+    let mut conn = PgConnection::connect_with(&options)
+        .await
+        .map_err(|e| e.to_string())?;
+    let found: Result<Vec<String>, sqlx::Error> = sqlx::query_scalar(
+        "SELECT format('function %s', p.oid::regprocedure) FROM pg_proc p \
+         WHERE p.pronamespace = $1::regnamespace \
+           AND (position($1 IN p.prosrc) > 0 \
+                OR position($1 IN coalesce(array_to_string(p.proconfig, ','), '')) > 0) \
+         UNION ALL \
+         SELECT format('default of %s.%s', d.adrelid::regclass, a.attname) FROM pg_attrdef d \
+         JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum \
+         JOIN pg_class c ON c.oid = d.adrelid \
+         WHERE c.relnamespace = $1::regnamespace \
+           AND position($1 IN pg_get_expr(d.adbin, d.adrelid)) > 0 \
+         UNION ALL \
+         SELECT format('constraint %s', c.conname) FROM pg_constraint c \
+         WHERE c.connamespace = $1::regnamespace \
+           AND position($1 IN pg_get_constraintdef(c.oid)) > 0",
+    )
+    .bind(TEMPLATE_SCHEMA)
+    .fetch_all(&mut conn)
+    .await;
+    let _ = conn.close().await;
+    let found = found.map_err(|e| e.to_string())?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "the migrations name their schema `{TEMPLATE_SCHEMA}` in {}; a migration must not \
+         name its schema, as each copy renames it",
+        found.join(", ")
+    ))
 }
 
 /// Install in the build's `public` each extension `DATABASE_URL`'s database has in
@@ -689,13 +760,45 @@ async fn sweep_templates(conn: &mut PgConnection, label: &str, tag: &str, curren
         }
         .await;
         match dropped {
-            Ok(()) => {
-                // Its owner role goes once no copy holds a grant of it.
-                let _ = sqlx::query(sqlx::AssertSqlSafe(format!("DROP ROLE IF EXISTS {name}")))
-                    .execute(&mut *conn)
-                    .await;
+            // Its owner role goes once no copy holds a grant of it.
+            Ok(()) => drop_role(conn, &name).await,
+            Err(e) => {
+                eprintln!("owt-test: stale template {name} not dropped: {e}");
+                // A template in use stays one: a copy by a role that is not a
+                // superuser needs the mark.
+                let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "ALTER DATABASE {name} WITH IS_TEMPLATE true"
+                )))
+                .execute(&mut *conn)
+                .await;
             }
-            Err(e) => eprintln!("owt-test: stale template {name} not dropped: {e}"),
+        }
+    }
+    // Builds whose process died: a builder holds its template's lock, so a lock that
+    // is free means no one is on the `_build` database.
+    let builds: Vec<String> = sqlx::query_scalar(
+        "SELECT datname::text FROM pg_database WHERE datname LIKE 'owt\\_tmpl\\_%\\_build'",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap_or_default();
+    for build in builds {
+        let base = build.trim_end_matches("_build");
+        if base == current {
+            continue;
+        }
+        let lock = template_lock(base);
+        let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+            .bind(lock)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap_or(false);
+        if free {
+            let _ = drop_database(conn, &build).await;
+            let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
+                .bind(lock)
+                .execute(&mut *conn)
+                .await;
         }
     }
     // Owner roles of templates dropped while a copy still held a grant.
@@ -707,9 +810,27 @@ async fn sweep_templates(conn: &mut PgConnection, label: &str, tag: &str, curren
     .await
     .unwrap_or_default();
     for role in orphans {
-        let _ = sqlx::query(sqlx::AssertSqlSafe(format!("DROP ROLE IF EXISTS {role}")))
+        drop_role(conn, &role).await;
+    }
+}
+
+/// Drop the template owner `role` under the role lock; it stays while a copy
+/// depends on it.
+async fn drop_role(conn: &mut PgConnection, role: &str) {
+    for sql in [
+        "BEGIN".to_owned(),
+        ROLE_LOCK.to_owned(),
+        format!("DROP ROLE IF EXISTS {role}"),
+        "COMMIT".to_owned(),
+    ] {
+        if sqlx::query(sqlx::AssertSqlSafe(sql))
             .execute(&mut *conn)
-            .await;
+            .await
+            .is_err()
+        {
+            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            return;
+        }
     }
 }
 
@@ -824,7 +945,7 @@ impl TestSchema {
         // the copy then fails with `3D000` and the template is built again.
         let mut tries = 0;
         loop {
-            let ready = database_exists(&mut conn, &source)
+            let ready = template_ready(&mut conn, &source)
                 .await
                 .expect("the server lists its databases");
             if !ready && let Err(e) = ensure_template(&admin, template, &source, role, &tag).await {
@@ -1531,8 +1652,8 @@ mod tests {
             "SELECT format('type %s %s %s', t.typname, t.typtype, \
              (SELECT string_agg(enumlabel, ',' ORDER BY enumsortorder) FROM pg_enum \
               WHERE enumtypid = t.oid)) FROM pg_type t WHERE t.typnamespace = $1::regnamespace",
-            "SELECT format('seq %s %s %s %s %s', schemaname, sequencename, data_type, start_value, \
-             increment_by) FROM pg_sequences WHERE schemaname = $1",
+            "SELECT format('seq %s %s %s %s %s %s', schemaname, sequencename, data_type, start_value, \
+             increment_by, last_value) FROM pg_sequences WHERE schemaname = $1",
             "SELECT format('owned-by %s %s', d.objid::regclass, d.refobjid::regclass) FROM pg_depend d \
              JOIN pg_class c ON c.oid = d.objid WHERE c.relkind = 'S' AND d.deptype IN ('a', 'i') \
              AND c.relnamespace = $1::regnamespace",
@@ -1595,6 +1716,16 @@ mod tests {
             (t.migrate)(in_place.pool().clone()).await.unwrap();
             let (a, b) = (catalog(&in_place).await, catalog(&cloned).await);
             assert!(a.len() > 100, "{a:#?}");
+            // A ledger that failed to read comes back empty on both sides; these rows
+            // and the sequence's position must be in the comparison.
+            for needle in ["row notes", "row _sqlx_migrations", "seq ", "type mood"] {
+                let prefix = if needle == "row _sqlx_migrations" {
+                    format!("row {}", owt_accounts::migrations::LEDGER)
+                } else {
+                    needle.to_owned()
+                };
+                assert!(a.iter().any(|l| l.starts_with(&prefix)), "{prefix}: {a:#?}");
+            }
             let only_in_place: Vec<_> = a.iter().filter(|l| !b.contains(l)).collect();
             let only_cloned: Vec<_> = b.iter().filter(|l| !a.contains(l)).collect();
             assert!(
@@ -1651,5 +1782,85 @@ mod tests {
             }
             assert!(gone, "{name}");
         }
+    }
+
+    /// A migration that names the template's schema in text is reported by the build,
+    /// not copied into a test that reaches the wrong schema.
+    #[tokio::test]
+    async fn a_migration_naming_its_schema_fails_the_build() {
+        let Some(_) = admin() else {
+            return;
+        };
+        let t = Template::new("owt-test-names", |pool: PgPool| async move {
+            sqlx::raw_sql(
+                "CREATE TABLE t (a int);
+                 CREATE FUNCTION f() RETURNS int LANGUAGE sql
+                   SET search_path = owt_template AS $$ SELECT 1 $$;",
+            )
+            .execute(&pool)
+            .await
+            .map(drop)
+        });
+        let failed = tokio::spawn(async move {
+            TestSchema::cloned(env!("CARGO_MANIFEST_DIR"), &t, false).await;
+        })
+        .await
+        .expect_err("the build fails");
+        let message = failed.into_panic();
+        let message = message
+            .downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_default();
+        assert!(message.contains("must not name its schema"), "{message}");
+        assert!(message.contains("function f()"), "{message}");
+    }
+
+    /// A template left unmarked (a build killed after its rename) is rebuilt, and a
+    /// `_build` database of a dead builder is swept by the next build.
+    #[tokio::test]
+    async fn an_unfinished_template_is_rebuilt_and_a_stale_build_swept() {
+        let Some(admin) = admin() else {
+            return;
+        };
+        let t = template("owt-test-unfinished");
+        let source = format!("owt_tmpl_{}", t.digest(false));
+        let first = TestSchema::cloned(env!("CARGO_MANIFEST_DIR"), &t, false)
+            .await
+            .expect("set");
+        first.close().await;
+        let mut conn = PgConnection::connect_with(&admin).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "ALTER DATABASE {source} WITH IS_TEMPLATE false ALLOW_CONNECTIONS true"
+        )))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        let second = TestSchema::cloned(env!("CARGO_MANIFEST_DIR"), &t, false)
+            .await
+            .expect("rebuilt");
+        assert!(template_ready(&mut conn, &source).await.unwrap());
+        second.close().await;
+        // A build of another key whose process died, then a build that sweeps it.
+        let dead = "owt_tmpl_0000000000000abc_build";
+        for sql in [
+            format!("DROP DATABASE IF EXISTS {dead}"),
+            format!("CREATE DATABASE {dead}"),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&mut conn)
+                .await
+                .unwrap();
+        }
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "ALTER DATABASE {source} WITH IS_TEMPLATE false"
+        )))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        let third = TestSchema::cloned(env!("CARGO_MANIFEST_DIR"), &t, false)
+            .await
+            .expect("rebuilt");
+        third.close().await;
+        assert!(!database_exists(&mut conn, dead).await.unwrap());
     }
 }

@@ -5603,7 +5603,9 @@ some tens of milliseconds whatever the migrations cost, which carries every tabl
 function, trigger, policy, grant and owner over unchanged. The template migrates in a
 schema named `owt_template`, which each copy renames to the test's name, so `name()`,
 `search_path` and `current_schema()` are as under `create`; a migration therefore never
-names its schema (no `SET search_path = …` in a function). `close()` drops the copy
+names its schema (no `SET search_path = …` in a function); the build reads the
+function bodies and `SET`s, defaults and constraints for the name and fails, naming
+them, when one is there. `close()` drops the copy
 from a thread of its own that the test does not wait for, and a process sweeps its
 checkout's leaked copies (and schemas) once, at its first copy, so a copy left when the
 process exits goes with the next run's sweep. Postgres 13
