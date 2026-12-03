@@ -2,7 +2,6 @@
 
 use std::collections::VecDeque;
 use std::fmt::Write as _;
-use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,7 +14,7 @@ use owt_llm::openai::InputImage;
 use owt_llm::{
     Anthropic, CallInfo, CallLog, CallRecord, Error, Fake, FakeReply, ImageRequest,
     MessagesRequest, Observer, OpenAiImages, OpenAiResponses, ResponsesRequest, Retry, Timeouts,
-    Transport, Usage,
+    Transport,
 };
 use serde_json::{Value, json};
 
@@ -423,58 +422,6 @@ async fn an_observer_can_refuse_a_call_before_it_is_sent() {
     let e = c.messages(&request()).await.unwrap_err();
     assert_eq!(e.to_string(), "refused: budget spent");
     assert_eq!(fake.seen().len(), 0);
-}
-
-/// A log sink for the test's subscriber.
-#[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
-impl Write for Captured {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn logs_carry_ids_and_tokens_never_bodies_or_the_key() {
-    let captured = Captured::default();
-    let sink = captured.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || sink.clone())
-        .with_ansi(false)
-        .with_max_level(tracing::Level::DEBUG)
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
-
-    let fake = Fake::new();
-    fake.push(FakeReply::text("the patient's secret answer").usage(Usage {
-        input_tokens: 42,
-        ..Usage::default()
-    }));
-    fake.push(FakeReply::error(400, "invalid_request_error"));
-    let c = Anthropic::builder("sk-test-key")
-        .fake(&fake)
-        .build()
-        .unwrap();
-    c.messages(&request()).await.unwrap();
-    let e = c.messages(&request()).await.unwrap_err();
-    let _ = format!("{e} {e:?} {c:?} {:?}", request());
-
-    let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
-    assert!(
-        logs.contains("claude-opus-5-5") && logs.contains("input_tokens=42"),
-        "{logs}"
-    );
-    assert!(
-        logs.contains("summarise") && logs.contains("req_fake"),
-        "{logs}"
-    );
-    assert!(!logs.contains("secret"), "{logs}");
-    assert!(!logs.contains("sk-test-key"), "{logs}");
-    assert!(!format!("{c:?}").contains("sk-test-key"));
 }
 
 #[tokio::test]

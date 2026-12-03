@@ -529,20 +529,23 @@ async fn exec(conn: &mut PgConnection, sql: String) -> Result<(), String> {
     }
 }
 
-/// Make the template's owner `role`, unless it is there, and grant it to
-/// `DATABASE_URL`'s role, under the role lock (see `drop_schema`).
-async fn owner_role(conn: &mut PgConnection, role: &str) -> Result<(), String> {
-    // The role outlives a template only while a copy holds its grant; one made
-    // for an earlier build of this key may still be here.
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)")
-            .bind(role)
-            .fetch_one(&mut *conn)
-            .await
-            .map_err(|e| e.to_string())?;
+/// Make the template's owner `role`, unless it is there, grant it to
+/// `DATABASE_URL`'s role and give it `CREATE` on the database `build`, all in one
+/// transaction under the role lock (see `drop_schema`). Until the grant on `build`
+/// commits nothing depends on the role, so the orphan sweep of another build
+/// (`sweep_templates`) could drop it; from then on its `DROP ROLE` fails.
+async fn owner_role(conn: &mut PgConnection, role: &str, build: &str) -> Result<(), String> {
     exec(conn, "BEGIN".to_owned()).await?;
     let made = async {
         exec(conn, ROLE_LOCK.to_owned()).await?;
+        // The role outlives a template only while a copy holds its grant; one made
+        // for an earlier build of this key may still be here.
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)")
+                .bind(role)
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(|e| e.to_string())?;
         if !exists {
             exec(
                 conn,
@@ -552,13 +555,13 @@ async fn owner_role(conn: &mut PgConnection, role: &str) -> Result<(), String> {
             )
             .await?;
         }
-        exec(conn, format!("GRANT {role} TO CURRENT_USER")).await
+        exec(conn, format!("GRANT {role} TO CURRENT_USER")).await?;
+        exec(conn, format!("GRANT CREATE ON DATABASE {build} TO {role}")).await
     }
     .await;
     let end = if made.is_ok() { "COMMIT" } else { "ROLLBACK" };
     exec(conn, end.to_owned()).await?;
-    made?;
-    Ok(())
+    made
 }
 
 /// Build the template `name`: a database `<name>_build`, migrated in its
@@ -577,22 +580,15 @@ async fn build_template(
     drop_database(conn, &build)
         .await
         .map_err(|e| e.to_string())?;
-    if let Some(role) = owner {
-        owner_role(conn, role).await?;
-    }
     exec(conn, format!("CREATE DATABASE {build}")).await?;
     let migrated = async {
+        if let Some(role) = owner {
+            owner_role(conn, role, &build).await?;
+        }
         let on_build = admin.clone().database(&build);
         let mut setup = PgConnection::connect_with(&on_build)
             .await
             .map_err(|e| e.to_string())?;
-        if let Some(role) = owner {
-            exec(
-                &mut setup,
-                format!("GRANT CREATE ON DATABASE {build} TO {role}"),
-            )
-            .await?;
-        }
         install_shared_extensions(conn, &mut setup).await;
         let authorization = owner.map_or_else(String::new, |r| format!(" AUTHORIZATION {r}"));
         exec(
@@ -942,6 +938,12 @@ impl TestSchema {
         if first {
             sweep(&mut conn, &tag, &name).await;
         }
+        // A copy writes the whole template, which on a loaded server (parallel
+        // copies, a build elsewhere) takes longer than `control`'s limit allows.
+        sqlx::raw_sql("SET statement_timeout = '120s'")
+            .execute(&mut conn)
+            .await
+            .expect("DATABASE_URL takes a setting");
         // A sweep elsewhere may drop the template between the check and the copy;
         // the copy then fails with `3D000` and the template is built again.
         let mut tries = 0;
@@ -1772,9 +1774,10 @@ mod tests {
         let mut conn = PgConnection::connect_with(&admin).await.unwrap();
         for task in tasks {
             let name = task.await.unwrap();
-            // The drop runs on a thread of its own.
+            // The drop runs on a thread of its own, within `CLEANUP_LIMIT`; on a
+            // loaded server each `DROP DATABASE` waits for a checkpoint.
             let mut gone = false;
-            for _ in 0..100 {
+            for _ in 0..CLEANUP_LIMIT.as_millis() / 100 {
                 gone = !database_exists(&mut conn, &name).await.unwrap();
                 if gone {
                     break;
@@ -1815,6 +1818,42 @@ mod tests {
             .unwrap_or_default();
         assert!(message.contains("must not name its schema"), "{message}");
         assert!(message.contains("function f()"), "{message}");
+    }
+
+    /// The owner role of a build in progress has a dependent once `owner_role`
+    /// returns, so the sweep of another build, which drops the `owt_tmpl_*` roles
+    /// with no template of their name, leaves it to the build that is about to use it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_building_templates_role_survives_another_builds_sweep() {
+        let Some(admin) = admin() else {
+            return;
+        };
+        let name = "owt_tmpl_0000000000000def";
+        let build = format!("{name}_build");
+        // The builder holds the template's lock, which keeps its `_build` from the sweep.
+        let mut builder = PgConnection::connect_with(&admin).await.unwrap();
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(template_lock(name))
+            .execute(&mut builder)
+            .await
+            .unwrap();
+        for sql in [
+            format!("DROP DATABASE IF EXISTS {build}"),
+            format!("CREATE DATABASE {build}"),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&mut builder)
+                .await
+                .unwrap();
+        }
+        owner_role(&mut builder, name, &build).await.unwrap();
+        let mut other = PgConnection::connect_with(&admin).await.unwrap();
+        sweep_templates(&mut other, "owt-test-other/owned", "none", "owt_tmpl_0", 0).await;
+        assert_eq!(role_count(&mut other, name).await, 1);
+        drop_database(&mut builder, &build).await.unwrap();
+        drop_role(&mut builder, name).await;
+        assert_eq!(role_count(&mut other, name).await, 0);
     }
 
     /// A template left unmarked (a build killed after its rename) is rebuilt, and a

@@ -20,8 +20,42 @@ pub use text::{OpenAiResponses, ResponsesRequest, ResponsesResponse};
 /// `OpenAI`'s API host, the client's default and only allowed host.
 pub const HOST: &str = "api.openai.com";
 
-/// Error codes that mean the safety system declined.
-const BLOCKED: &[&str] = &["moderation_blocked", "content_policy_violation"];
+/// Words in a code, type or message that name the safety system or the content
+/// policy. They cover `moderation_blocked`, `content_policy_violation`,
+/// `safety_violations` and `image_safety`, and messages such as "rejected by the
+/// safety system".
+const SAFETY_MARKERS: &[&str] = &["moderation_blocked", "safety", "content_policy"];
+
+/// Whether an `OpenAI` error answer is a safety decline: a 4xx whose code, type
+/// (`names`) or message names the safety system or the content policy. A request
+/// parameter called `safety_identifier` in a message does not count, and neither does
+/// `image_generation_user_error` alone, a type that also covers non-safety errors.
+///
+/// [`OpenAiImages`] applies it to its own errors; an app calls it for errors it reads
+/// elsewhere. Pass the message only to classify it: it may echo the prompt, so it is
+/// not kept.
+///
+/// ```
+/// use owt_llm::openai::is_safety_decline;
+///
+/// assert!(is_safety_decline(400, &["moderation_blocked"], None));
+/// assert!(is_safety_decline(
+///     400,
+///     &["image_generation_user_error"],
+///     Some("Your request was rejected by the safety system."),
+/// ));
+/// assert!(!is_safety_decline(400, &["image_generation_user_error"], Some("Bad size.")));
+/// assert!(!is_safety_decline(500, &["moderation_blocked"], None));
+/// ```
+#[must_use]
+pub fn is_safety_decline(status: u16, names: &[&str], message: Option<&str>) -> bool {
+    let names_safety = |text: &str| {
+        let text = text.to_lowercase().replace("safety_identifier", "");
+        SAFETY_MARKERS.iter().any(|marker| text.contains(marker))
+    };
+    (400..500).contains(&status)
+        && (names.iter().any(|n| names_safety(n)) || message.is_some_and(names_safety))
+}
 
 /// An Images API client.
 pub struct OpenAiImages {
@@ -120,25 +154,31 @@ impl OpenAiImages {
         let mut r = record(&self.core, &info, start, attempts, request_id);
         match &result {
             Ok(images) => r.usage = images.usage,
-            Err(e) => r.error = Some(e.to_string()),
+            Err(e) => {
+                r.usage = e.usage().unwrap_or_default();
+                r.error = Some(e.to_string());
+            }
         }
         self.core.finish(&r, None);
         result
     }
 }
 
-/// A 4xx naming a moderation code, as [`Error::Blocked`].
+/// A safety decline (see [`is_safety_decline`]) as [`Error::Blocked`], keeping the
+/// code and dropping the message.
 fn blocked(e: Error) -> Error {
     match e {
         Error::Api {
             status,
-            kind: Some(kind),
+            kind,
             message,
             ..
-        } if (400..500).contains(&status) && BLOCKED.contains(&kind.as_str()) => Error::Blocked {
-            code: kind,
-            message,
-        },
+        } if is_safety_decline(status, kind.as_deref().as_slice(), message.as_deref()) => {
+            Error::Blocked {
+                code: kind.unwrap_or_else(|| "safety_system".into()),
+                usage: None,
+            }
+        }
         e => e,
     }
 }
@@ -169,9 +209,10 @@ async fn read(body: Body) -> Result<ImageResponse, Error> {
         });
     }
     if images.is_empty() {
+        // A 200 is billed even without an image: carry what it reported.
         return Err(Error::Blocked {
             code: "no_image".into(),
-            message: None,
+            usage: value["usage"].is_object().then(|| usage(&value["usage"])),
         });
     }
     Ok(ImageResponse {
@@ -434,5 +475,114 @@ mod tests {
             (10, 40, 290, 10)
         );
         assert_eq!(usage(&Value::Null), Usage::default());
+    }
+
+    fn client(fake: &crate::Fake, log: &crate::CallLog) -> OpenAiImages {
+        OpenAiImages::builder("sk-test")
+            .fake(fake)
+            .retry(crate::Retry::none())
+            .observer(std::sync::Arc::new(log.clone()))
+            .build()
+            .unwrap()
+    }
+
+    fn error_reply(status: u16, error: &Value) -> crate::FakeReply {
+        crate::FakeReply {
+            status,
+            headers: Vec::new(),
+            body: json!({ "error": error }),
+        }
+    }
+
+    #[tokio::test]
+    async fn safety_declines_are_blocked_whatever_code_they_carry() {
+        let declines = [
+            json!({"type": "image_generation_user_error", "code": "moderation_blocked",
+                   "message": "Your request was rejected by the safety system. the secret prompt"}),
+            json!({"type": "invalid_request_error", "code": "content_policy_violation"}),
+            json!({"type": "image_generation_user_error", "code": "safety_violations"}),
+            json!({"type": "image_safety"}),
+            json!({"type": "image_generation_user_error",
+                   "message": "Rejected under our Content_Policy: the secret prompt"}),
+            json!({"type": "invalid_request_error", "code": "other",
+                   "message": "Your request was rejected as a result of our safety system."}),
+        ];
+        for error in declines {
+            let fake = crate::Fake::new();
+            fake.push(error_reply(400, &error));
+            let log = crate::CallLog::new();
+            let e = client(&fake, &log)
+                .images(&ImageRequest::new("gpt-image-x", "the secret prompt"))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&e, Error::Blocked { usage: None, .. }),
+                "{error}: {e:?}"
+            );
+            let code = error["code"].as_str().or(error["type"].as_str()).unwrap();
+            assert_eq!(e.kind(), Some(code), "{error}");
+            // The message is matched, never kept.
+            assert_eq!(e.provider_message(), None);
+            let shown = format!("{e} {e:?} {:?}", log.records());
+            assert!(!shown.contains("secret"), "{shown}");
+        }
+    }
+
+    #[tokio::test]
+    async fn other_errors_are_not_declines() {
+        let others = [
+            (
+                400,
+                json!({"type": "image_generation_user_error", "code": "invalid_size",
+                         "message": "The size is not supported."}),
+            ),
+            (
+                400,
+                json!({"type": "invalid_request_error", "code": "invalid_value",
+                         "message": "Invalid 'safety_identifier': too long."}),
+            ),
+            (
+                500,
+                json!({"type": "server_error", "message": "The safety system timed out."}),
+            ),
+        ];
+        for (status, error) in others {
+            let fake = crate::Fake::new();
+            fake.push(error_reply(status, &error));
+            let e = client(&fake, &crate::CallLog::new())
+                .images(&ImageRequest::new("gpt-image-x", "x"))
+                .await
+                .unwrap_err();
+            assert!(matches!(&e, Error::Api { .. }), "{error}: {e:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_without_an_image_carries_its_reported_usage() {
+        let fake = crate::Fake::new();
+        fake.push(crate::FakeReply::ok(json!({"created": 0, "data": [],
+            "usage": {"input_tokens": 50, "output_tokens": 0,
+                      "input_tokens_details": {"text_tokens": 10, "image_tokens": 40}}})))
+            .push(crate::FakeReply::ok(json!({"created": 0, "data": []})));
+        let log = crate::CallLog::new();
+        let c = client(&fake, &log);
+        let e = c
+            .images(&ImageRequest::new("gpt-image-x", "x"))
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind(), Some("no_image"));
+        let reported = e.usage().expect("the reported usage");
+        assert_eq!(
+            (reported.input_tokens, reported.image_input_tokens),
+            (10, 40)
+        );
+        assert_eq!(log.records()[0].usage, reported);
+
+        let e = c
+            .images(&ImageRequest::new("gpt-image-x", "x"))
+            .await
+            .unwrap_err();
+        assert!(matches!(&e, Error::Blocked { code, usage: None } if code == "no_image"));
+        assert_eq!(log.records()[1].usage, Usage::default());
     }
 }
