@@ -34,8 +34,9 @@ name: Rust CI
 # success (`tested` succeeded), so the caller's `needs:` hold, and the skipped check
 # runs count as passing for a required check. The record is a cache entry keyed by the
 # run, its attempt, the tree, the runner selector and every input but `ref`, so nothing
-# outside the run can satisfy it, and a re-run attempt checks again. A failed lookup
-# counts as no record: the checks run. `reuse-passed: false` turns it off. The skip
+# outside the run can satisfy it, and a re-run attempt checks again unless the first
+# check passed again in that attempt. A failed lookup counts as no record: the checks run.
+# `reuse-passed: false` turns it off. The skip
 # trusts tree identity: within one run that differs only in time-dependent checks such
 # as `cargo audit`'s advisory database. `ref` is read twice (here and by the checks),
 # so pass a commit, not a branch that can move between them.
@@ -272,6 +273,7 @@ jobs:
     runs-on: ${{ fromJSON(vars.RUNS_ON || '"arc-openshift-k8s"') }}
     outputs:
       key: ${{ steps.key.outputs.key }}
+      entry: ${{ steps.key.outputs.entry }}
       gate: ${{ steps.key.outputs.gate }}
       passed: ${{ steps.lookup.outputs.cache-hit == 'true' && 'true' || 'false' }}
       skip: ${{ (steps.lookup.outputs.cache-hit == 'true' || steps.rc.outputs.checked == 'true' || steps.unbuilt.outputs.unbuilt == 'true') && 'true' || 'false' }}
@@ -302,6 +304,7 @@ jobs:
           tree=$(git rev-parse 'HEAD^{tree}')
           gate=$(printf '%s\n%s\n%s\n' "$tree" "$INPUTS" "$RUNS_ON" | grep -vE '^  "(ref|diff-base|reuse-rc-checked)": ' | sha256sum | cut -c1-16)
           echo "gate=${gate}" >> "$GITHUB_OUTPUT"
+          echo "entry=${tree}-${gate}" >> "$GITHUB_OUTPUT"
           echo "key=owt-rust-ci-passed-${RUN}-${tree}-${gate}" >> "$GITHUB_OUTPUT"
           echo "tree ${tree}, gate ${gate}"
       - id: lookup
@@ -961,7 +964,9 @@ jobs:
           CSS_SCRIPT: ${{ inputs.css-script }}
         run: npm run "$CSS_SCRIPT"
 
-  # Notes that this tree passed, for a later check of it in this run attempt.
+  # Notes that this tree passed, for a later check of it in this run attempt. The key
+  # names the attempt this job runs in, not `tested`'s: a re-run of failed jobs runs
+  # `rust` and this job again but keeps `tested`'s outputs from the earlier attempt.
   record:
     needs: [tested, rust, css]
     if: ${{ !cancelled() && inputs.reuse-passed && needs.tested.outputs.key != '' && needs.rust.result == 'success' && (needs.css.result == 'success' || inputs.css-script == '') }}
@@ -974,4 +979,4 @@ jobs:
         continue-on-error: true
         with:
           path: .owt-rust-ci-passed
-          key: ${{ needs.tested.outputs.key }}
+          key: owt-rust-ci-passed-${{ github.run_id }}-${{ github.run_attempt }}-${{ needs.tested.outputs.entry }}
