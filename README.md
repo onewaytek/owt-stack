@@ -4414,11 +4414,30 @@ let request = ImageRequest::new("gpt-image-1", "Redraw this as clean line art")
     .label("tidy");
 match images.images(&request).await {
     Ok(answer) => tracing::info!(bytes = answer.images[0].bytes.len(), "redrawn"),
-    // The safety system declined (`moderation_blocked`), or no image came back.
-    Err(Error::Blocked { code, .. }) => tracing::warn!(%code, "use the original"),
+    // The safety system declined (`moderation_blocked`, …), or a billed 200 held no
+    // image (`no_image`, carrying the usage it reported).
+    Err(Error::Blocked { code, usage }) => {
+        tracing::warn!(%code, billed = usage.is_some(), "use the original");
+    }
     Err(e) => return Err(e.into()),
 }
 # Ok(()) }
+```
+
+A safety decline is any 4xx whose code, type or message names the safety system or
+the content policy (`moderation_blocked`, `content_policy_violation`,
+`safety_violations`, "rejected by the safety system"); `image_generation_user_error`
+alone is not one. `Error::Blocked` keeps the code, never the message.
+`openai::is_safety_decline` applies the same rule to errors an app reads elsewhere:
+
+```rust,no_run
+use owt_llm::openai::is_safety_decline;
+
+# fn demo(e: &owt_llm::Error) {
+let declined = e.status().is_some_and(|status| {
+    is_safety_decline(status, e.kind().as_slice(), e.provider_message())
+});
+# let _ = declined; }
 ```
 
 In tests, `Fake` stands in for either API behind the real client, so retries, hooks
