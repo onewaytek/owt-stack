@@ -5591,6 +5591,74 @@ db.close().await;
 # }
 ```
 
+**Migrated once, copied per test.** Running every migration in every test's schema is
+most of a suite's time once it has a few dozen migrations, and the advisory locks behind
+them queue the tests of every process on the database. `TestSchema::create_migrated`
+takes a `Template` instead: the migrations as a closure over a pool, and a key built from
+the migrators they apply. The first test to ask for a key migrates a template database,
+`owt_tmpl_<16 hex digits of the key>`, under an advisory lock of the key, so parallel
+test processes (and worktrees with the same migrations) build it once; every test then
+gets a database of its own copied from it by `CREATE DATABASE … TEMPLATE`, a file copy of
+some tens of milliseconds whatever the migrations cost, which carries every table, row,
+function, trigger, policy, grant and owner over unchanged. The template migrates in a
+schema named `owt_template`, which each copy renames to the test's name, so `name()`,
+`search_path` and `current_schema()` are as under `create`; a migration therefore never
+names its schema (no `SET search_path = …` in a function); the build reads the
+function bodies and `SET`s, defaults and constraints for the name and fails, naming
+them, when one is there. `close()` drops the copy
+from a thread of its own that the test does not wait for, and a process sweeps its
+checkout's leaked copies (and schemas) once, at its first copy, so a copy left when the
+process exits goes with the next run's sweep. Postgres 13
+or later is needed (`DROP DATABASE … WITH (FORCE)`), and `DATABASE_URL`'s role needs
+`CREATEDB` (and `CREATEROLE` for the owner mode); the shared test server's superuser has
+both.
+
+The key covers each migration's version, description and checksum (`.migrator(&m)`),
+any `.key(part)`, owt-test's version and the owner mode, not the closure's code: a step
+in Rust or seed rows that can change go into `.key(…)`, or the template outlives them. A
+new key builds a new template, and the build drops the templates the same checkout built
+under the same label before it, and any older than a week. `OWT_TEST_OWNER=1` (or
+`create_owned_migrated`) builds the template as a role of its own, `NOSUPERUSER
+NOBYPASSRLS`, which owns the schema and its objects and which every copy's pool works as,
+so the migrations and the tests meet row-level security as under `create_owned`. The
+template database gets each extension `DATABASE_URL`'s database has in `public` before
+the migrations run, as the shared database offers them to `create`. `OWT_TEST_TEMPLATE=0`
+turns copying off: `create_migrated` is then `create` followed by the closure on the pool,
+for comparing the two or for a server where the role lacks `CREATEDB`.
+
+```rust,no_run
+use owt_test::schema::{Template, TestSchema};
+
+# static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate::Migrator::DEFAULT;
+// static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!(); // the app's migrations/
+fn template() -> Template {
+    Template::new("my-app", |pool: sqlx::PgPool| async move {
+        owt_accounts::migrations::start(&pool, || {
+            owt_runtime::db::migrate_locked(&pool, &MIGRATOR, 8_531_207)
+        })
+        .await
+        .map(drop)
+    })
+    .migrator(&owt_accounts::migrations::migrator())
+    .migrator(&MIGRATOR)
+}
+
+# async fn run() {
+let Some(db) = TestSchema::create_migrated(env!("CARGO_MANIFEST_DIR"), &template()).await
+else {
+    return; // no DATABASE_URL: skip
+};
+// the app's tables are in `db.pool()`'s schema already; test, then:
+db.close().await;
+# }
+```
+
+A suite on `#[sqlx::test]` migrates a database per test and cannot be pointed at a
+template, so it moves to `create_migrated` in a plain `#[tokio::test]`: the test takes
+its pool from `db.pool()` where it took the macro's `PgPool` argument, and ends with
+`db.close().await`. That also gives it the per-checkout names (above) and the owner
+mode, which `#[sqlx::test]` lacks.
+
 Tests that keep `#[sqlx::test]` need a server of their own per checkout.
 
 `owt_test::Server::spawn(router)` serves on an ephemeral port for WebSocket and SSE
