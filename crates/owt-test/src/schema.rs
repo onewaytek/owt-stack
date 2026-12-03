@@ -54,12 +54,52 @@
 //! killed or aborted never drops its own). The process check reads `/proc`, so the
 //! sweep of other processes' schemas runs on Linux only; the host name in the
 //! checkout hash keeps it to schemas of this host.
+//!
+//! # Migrated once, cloned per test
+//!
+//! [`TestSchema::create_migrated`] takes a [`Template`]: the migrations a test needs
+//! and the key that names their result. The first test to ask for a key migrates a
+//! template database, `owt_tmpl_<key>`, under an advisory lock of that key, so
+//! parallel test processes (and worktrees with the same migrations) build it once;
+//! every test then gets a database of its own copied from it by `CREATE DATABASE …
+//! TEMPLATE`, which copies the files whole, data, functions, triggers, policies,
+//! grants and ownership included, in tens of milliseconds whatever the migrations
+//! cost. The template migrates into a schema named `owt_template`, which each copy
+//! renames to the test's name, so the copy's schema, `search_path` and
+//! `current_schema()` are those of [`TestSchema::create`]. A migration therefore
+//! never names its schema (no `SET search_path = …` inside a function); the rename
+//! does not reach into function bodies.
+//!
+//! The key hashes the migrators the template names ([`Template::migrator`]), any
+//! further parts ([`Template::key`]), this crate's version and the owner mode: a
+//! changed migration gives a new key and a new template, and a template's copies
+//! need no check. Building a template sweeps the older templates of the same label
+//! (and mode) from this checkout and those of any label older than a week. A copy
+//! is dropped with `DROP DATABASE … WITH (FORCE)` from a thread the test does not
+//! wait for; a process sweeps its checkout's leaked copies and schemas at its first
+//! copy, so one left when a process exits goes with the next run's sweep.
+//!
+//! Under the owner mode the template's objects belong to a role of its own,
+//! `owt_tmpl_<key>`, as unprivileged as [`TestSchema::create_owned`]'s, which the
+//! copies share (a copy is its own database, so sharing the owner shares nothing
+//! else), and each copy grants it `CREATE` on itself. The template database gets
+//! every extension of `DATABASE_URL`'s database that sits in `public`, installed by
+//! `DATABASE_URL`'s role before the migrations run, as the shared database offers
+//! them to [`TestSchema::create`].
+//!
+//! `OWT_TEST_TEMPLATE=0` in the environment turns cloning off: each
+//! `create_migrated` makes a schema in the shared database and runs the template's
+//! migrations in it, as before cloning existed.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
+use sqlx::migrate::Migrator;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Connection, PgConnection, PgPool};
 
@@ -75,6 +115,10 @@ const CLEANUP_LIMIT: Duration = Duration::from_secs(30);
 const POOL_CLOSE_LIMIT: Duration = Duration::from_secs(5);
 
 static SEQUENCE: AtomicU32 = AtomicU32::new(0);
+
+/// The checkouts whose leaked schemas and copies this process has swept.
+static SWEPT: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
 
 /// Eight hex digits identifying a checkout by its host and manifest directory.
 #[must_use]
@@ -217,11 +261,25 @@ async fn drop_schema(conn: &mut PgConnection, name: &str) -> Result<(), sqlx::Er
     Ok(())
 }
 
-/// Drop the schema `name`, within `limit`.
-async fn clean_up(admin: &PgConnectOptions, name: &str, limit: Duration) {
+/// End the sessions of the database `name` and drop it.
+async fn drop_database(conn: &mut PgConnection, name: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS {name} WITH (FORCE)"
+    )))
+    .execute(&mut *conn)
+    .await
+    .map(drop)
+}
+
+/// Drop the schema `name`, or the database when `database`, within `limit`.
+async fn clean_up(admin: &PgConnectOptions, name: &str, database: bool, limit: Duration) {
     let run = async {
         let mut conn = control(admin).await?;
-        drop_schema(&mut conn, name).await?;
+        if database {
+            drop_database(&mut conn, name).await?;
+        } else {
+            drop_schema(&mut conn, name).await?;
+        }
         conn.close().await
     };
     match tokio::time::timeout(limit, run).await {
@@ -254,6 +312,405 @@ async fn sweep(conn: &mut PgConnection, tag: &str, own: &str) {
             let _ = drop_schema(conn, &name).await;
         }
     }
+    // The databases `create_migrated` copied; `FORCE` ends a dead process's sessions.
+    let databases: Vec<String> =
+        sqlx::query_scalar("SELECT datname::text FROM pg_database WHERE datname LIKE $1")
+            .bind(format!("owt\\_test\\_{tag}\\_%"))
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap_or_default();
+    for name in databases {
+        let leaked = name == own
+            || schema_pid(&name, tag).is_some_and(|pid| pid != me && !may_be_running(pid));
+        if leaked {
+            let _ = drop_database(conn, &name).await;
+        }
+    }
+}
+
+/// The schema [`Template`]s migrate into, renamed to the test's name in each copy.
+const TEMPLATE_SCHEMA: &str = "owt_template";
+
+/// How old a template of another label or checkout gets before a build sweeps it.
+const TEMPLATE_TTL: Duration = Duration::from_hours(7 * 24);
+
+type Migrate =
+    dyn Fn(PgPool) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send + Sync;
+
+/// The migrations a [`TestSchema::create_migrated`] schema starts with, and the key
+/// that names their template database (see the [module documentation](self)).
+///
+/// The key covers what [`migrator`](Self::migrator) and [`key`](Self::key) are given,
+/// not the closure's code: anything else the closure does that can change (rows it
+/// seeds, a Rust step) goes into the key, or the template outlives the change.
+#[derive(Clone)]
+pub struct Template {
+    label: String,
+    key: Sha256,
+    migrate: Arc<Migrate>,
+}
+
+impl std::fmt::Debug for Template {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Template")
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Template {
+    /// Migrations that `migrate` runs on a pool whose `search_path` is the schema
+    /// and `public`, as a test would run them on [`TestSchema::pool`]. `label` names
+    /// the migration set (the app's name, say) for the sweep of its older templates:
+    /// a build drops the other templates this checkout built under the same label and
+    /// mode, so two sets of one checkout take two labels.
+    pub fn new<F, Fut, E>(label: &str, migrate: F) -> Self
+    where
+        F: Fn(PgPool) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), E>> + Send + 'static,
+        E: std::fmt::Display,
+    {
+        let mut key = Sha256::new();
+        key.update(b"owt-test template 1\0");
+        key.update(env!("CARGO_PKG_VERSION").as_bytes());
+        key.update([0]);
+        key.update(label.as_bytes());
+        key.update([0]);
+        let migrate = Arc::new(move |pool: PgPool| {
+            let run = migrate(pool);
+            Box::pin(async move { run.await.map_err(|e| format!("{e:#}")) })
+                as Pin<Box<dyn Future<Output = Result<(), String>> + Send>>
+        });
+        Self {
+            label: label.to_owned(),
+            key,
+            migrate,
+        }
+    }
+
+    /// Add each migration of `migrator` (version, description and checksum) to the
+    /// key, so a new or changed migration builds a new template.
+    #[must_use]
+    pub fn migrator(mut self, migrator: &Migrator) -> Self {
+        for m in migrator.iter() {
+            self.key.update(m.version.to_le_bytes());
+            self.key.update(m.description.as_bytes());
+            self.key.update([0]);
+            self.key.update(&m.checksum);
+        }
+        self.key.update(b"\0migrator\0");
+        self
+    }
+
+    /// Add `part` to the key: whatever else decides what the migrations leave.
+    #[must_use]
+    pub fn key(mut self, part: &str) -> Self {
+        self.key.update(part.as_bytes());
+        self.key.update(b"\0key\0");
+        self
+    }
+
+    /// Sixteen hex digits of the key, for the template's database (and owner) name.
+    fn digest(&self, owned: bool) -> String {
+        let mut key = self.key.clone();
+        key.update(if owned { b"owned" } else { b"super" });
+        key.finalize()[..8]
+            .iter()
+            .fold(String::new(), |mut hex, byte| {
+                use std::fmt::Write;
+                let _ = write!(hex, "{byte:02x}");
+                hex
+            })
+    }
+}
+
+/// The SQLSTATE of a database error, when `e` is one.
+fn sqlstate(e: &sqlx::Error) -> Option<String> {
+    e.as_database_error()
+        .and_then(sqlx::error::DatabaseError::code)
+        .map(std::borrow::Cow::into_owned)
+}
+
+/// Run `sql`, retrying while another session still holds the database it names
+/// (`55006`): a pool's backends take a moment to exit after it closes.
+async fn while_in_use(conn: &mut PgConnection, sql: &str) -> Result<(), sqlx::Error> {
+    let mut tries = 0;
+    loop {
+        match sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+            .execute(&mut *conn)
+            .await
+        {
+            Err(e) if tries < 50 && sqlstate(&e).as_deref() == Some("55006") => {
+                tries += 1;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            other => return other.map(drop),
+        }
+    }
+}
+
+/// Whether the database `name` exists.
+async fn database_exists(conn: &mut PgConnection, name: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)")
+        .bind(name)
+        .fetch_one(conn)
+        .await
+}
+
+/// Make sure the template database `name` exists, building it under an advisory lock
+/// of its name when it does not, so concurrent processes build it once.
+async fn ensure_template(
+    admin: &PgConnectOptions,
+    template: &Template,
+    name: &str,
+    owner: Option<&str>,
+    tag: &str,
+) -> Result<(), String> {
+    let mut conn = PgConnection::connect_with(admin)
+        .await
+        .map_err(|e| e.to_string())?;
+    // A build of a large migration set takes a while; waiting on it is the point.
+    sqlx::raw_sql("SET lock_timeout = '600s'")
+        .execute(&mut conn)
+        .await
+        .map_err(|e| e.to_string())?;
+    let lock = i64::from_str_radix(&name[name.len() - 15..], 16).unwrap_or_default();
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(lock)
+        .execute(&mut conn)
+        .await
+        .map_err(|e| format!("waiting for the build of {name}: {e}"))?;
+    let built = match database_exists(&mut conn, name).await {
+        Ok(true) => Ok(()),
+        Ok(false) => build_template(&mut conn, admin, template, name, owner, tag).await,
+        Err(e) => Err(e.to_string()),
+    };
+    // Closing the session releases the lock as well, should the unlock fail.
+    let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
+        .bind(lock)
+        .execute(&mut conn)
+        .await;
+    let _ = conn.close().await;
+    built
+}
+
+/// Run `sql` on `conn`, the error naming the statement.
+async fn exec(conn: &mut PgConnection, sql: String) -> Result<(), String> {
+    match sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
+        .execute(conn)
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(e) => Err(format!("{sql}: {e}")),
+    }
+}
+
+/// Make the template's owner `role`, unless it is there, and grant it to
+/// `DATABASE_URL`'s role, under the role lock (see `drop_schema`).
+async fn owner_role(conn: &mut PgConnection, role: &str) -> Result<(), String> {
+    // The role outlives a template only while a copy holds its grant; one made
+    // for an earlier build of this key may still be here.
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)")
+            .bind(role)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(|e| e.to_string())?;
+    exec(conn, "BEGIN".to_owned()).await?;
+    let made = async {
+        exec(conn, ROLE_LOCK.to_owned()).await?;
+        if !exists {
+            exec(
+                conn,
+                format!(
+                    "CREATE ROLE {role} NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB"
+                ),
+            )
+            .await?;
+        }
+        exec(conn, format!("GRANT {role} TO CURRENT_USER")).await
+    }
+    .await;
+    let end = if made.is_ok() { "COMMIT" } else { "ROLLBACK" };
+    exec(conn, end.to_owned()).await?;
+    made?;
+    Ok(())
+}
+
+/// Build the template `name`: a database `<name>_build`, migrated in its
+/// [`TEMPLATE_SCHEMA`], then renamed, marked a template and closed to connections.
+async fn build_template(
+    conn: &mut PgConnection,
+    admin: &PgConnectOptions,
+    template: &Template,
+    name: &str,
+    owner: Option<&str>,
+    tag: &str,
+) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    let build = format!("{name}_build");
+    // A build a killed process left; the lock says no one else is on it.
+    drop_database(conn, &build)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Some(role) = owner {
+        owner_role(conn, role).await?;
+    }
+    exec(conn, format!("CREATE DATABASE {build}")).await?;
+    let migrated = async {
+        let on_build = admin.clone().database(&build);
+        let mut setup = PgConnection::connect_with(&on_build)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Some(role) = owner {
+            exec(
+                &mut setup,
+                format!("GRANT CREATE ON DATABASE {build} TO {role}"),
+            )
+            .await?;
+        }
+        install_shared_extensions(conn, &mut setup).await;
+        let authorization = owner.map_or_else(String::new, |r| format!(" AUTHORIZATION {r}"));
+        exec(
+            &mut setup,
+            format!("CREATE SCHEMA {TEMPLATE_SCHEMA}{authorization}"),
+        )
+        .await?;
+        let _ = setup.close().await;
+        let mut options = on_build
+            .application_name(&build)
+            .options([("search_path", format!("{TEMPLATE_SCHEMA},public"))]);
+        if let Some(role) = owner {
+            options = options.options([("role", role)]);
+        }
+        let pool = PgPoolOptions::new()
+            .max_connections(5)
+            .connect_with(options)
+            .await
+            .map_err(|e| e.to_string())?;
+        let ran = (template.migrate)(pool.clone()).await;
+        pool.close().await;
+        ran.map_err(|e| format!("the template's migrations failed: {e}"))
+    }
+    .await;
+    if let Err(e) = migrated {
+        let _ = drop_database(conn, &build).await;
+        return Err(e);
+    }
+    while_in_use(conn, &format!("ALTER DATABASE {build} RENAME TO {name}"))
+        .await
+        .map_err(|e| e.to_string())?;
+    let created = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    // The label and the mode together name the suite whose older templates go.
+    let suite = format!(
+        "{}/{}",
+        template.label,
+        if owner.is_some() { "owned" } else { "super" }
+    )
+    .replace([';', '\''], "_");
+    let label = suite.as_str();
+    for statement in [
+        format!("ALTER DATABASE {name} WITH IS_TEMPLATE true ALLOW_CONNECTIONS false"),
+        format!("COMMENT ON DATABASE {name} IS 'owt-test template;{label};{tag};{created}'"),
+    ] {
+        exec(conn, statement).await?;
+    }
+    eprintln!(
+        "owt-test: built template {name} ({}) in {:.1?}",
+        template.label,
+        started.elapsed()
+    );
+    let _ = sqlx::raw_sql("SET lock_timeout = '5s'")
+        .execute(&mut *conn)
+        .await;
+    sweep_templates(conn, &suite, tag, name, created).await;
+    Ok(())
+}
+
+/// Install in the build's `public` each extension `DATABASE_URL`'s database has in
+/// its `public`, as `DATABASE_URL`'s role; one that fails is reported and skipped.
+async fn install_shared_extensions(shared: &mut PgConnection, build: &mut PgConnection) {
+    let found: Vec<String> = sqlx::query_scalar(
+        "SELECT e.extname::text FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace \
+         WHERE n.nspname = 'public' ORDER BY e.oid",
+    )
+    .fetch_all(shared)
+    .await
+    .unwrap_or_default();
+    for ext in found {
+        let ext = ext.replace('"', "\"\"");
+        let sql = format!("CREATE EXTENSION IF NOT EXISTS \"{ext}\" SCHEMA public CASCADE");
+        if let Err(e) = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&mut *build)
+            .await
+        {
+            eprintln!("owt-test: extension {ext} not installed in the template: {e}");
+        }
+    }
+}
+
+/// Drop the templates other than `current` that this checkout built for `label` (a
+/// [`Template`]'s label and its owner mode),
+/// and any template built more than [`TEMPLATE_TTL`] before `now`. A template being
+/// copied refuses the drop (its lock is held), and stays for the next sweep.
+async fn sweep_templates(conn: &mut PgConnection, label: &str, tag: &str, current: &str, now: u64) {
+    let found: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT d.datname::text, shobj_description(d.oid, 'pg_database') FROM pg_database d \
+         WHERE d.datname LIKE 'owt\\_tmpl\\_%' AND d.datname <> $1",
+    )
+    .bind(current)
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap_or_default();
+    for (name, comment) in found {
+        let comment = comment.unwrap_or_default();
+        let mut fields = comment.splitn(4, ';').skip(1);
+        let (Some(of), Some(by), Some(created)) = (fields.next(), fields.next(), fields.next())
+        else {
+            // A build in progress (`_build`) has no comment yet; its builder owns it.
+            continue;
+        };
+        let created: u64 = created.parse().unwrap_or(0);
+        let stale =
+            (of == label && by == tag) || now.saturating_sub(created) > TEMPLATE_TTL.as_secs();
+        if !stale {
+            continue;
+        }
+        let dropped = async {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER DATABASE {name} WITH IS_TEMPLATE false"
+            )))
+            .execute(&mut *conn)
+            .await?;
+            drop_database(conn, &name).await
+        }
+        .await;
+        match dropped {
+            Ok(()) => {
+                // Its owner role goes once no copy holds a grant of it.
+                let _ = sqlx::query(sqlx::AssertSqlSafe(format!("DROP ROLE IF EXISTS {name}")))
+                    .execute(&mut *conn)
+                    .await;
+            }
+            Err(e) => eprintln!("owt-test: stale template {name} not dropped: {e}"),
+        }
+    }
+    // Owner roles of templates dropped while a copy still held a grant.
+    let orphans: Vec<String> = sqlx::query_scalar(
+        "SELECT rolname::text FROM pg_roles r WHERE rolname LIKE 'owt\\_tmpl\\_%' \
+         AND NOT EXISTS (SELECT 1 FROM pg_database d WHERE d.datname = r.rolname)",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap_or_default();
+    for role in orphans {
+        let _ = sqlx::query(sqlx::AssertSqlSafe(format!("DROP ROLE IF EXISTS {role}")))
+            .execute(&mut *conn)
+            .await;
+    }
 }
 
 /// A schema made for one test, dropped by [`close`](Self::close) or with the value.
@@ -264,6 +721,9 @@ pub struct TestSchema {
     pool: PgPool,
     name: String,
     admin: PgConnectOptions,
+    /// Whether the test has a database of its own (a template's copy), not only a
+    /// schema in `DATABASE_URL`'s.
+    database: bool,
     closed: bool,
 }
 
@@ -294,6 +754,135 @@ impl TestSchema {
     /// As [`create`](Self::create), or when the server refuses the role.
     pub async fn create_owned(manifest_dir: &str) -> Option<Self> {
         Self::create_with(manifest_dir, true).await
+    }
+
+    /// A schema holding what `template` migrates: a copy of its template database
+    /// (built by the first test to ask, see the [module documentation](self)), with
+    /// the schema, `search_path` and clean-up of [`create`](Self::create). `None`
+    /// when `DATABASE_URL` is unset. With `OWT_TEST_OWNER=1` in the environment it
+    /// is [`create_owned_migrated`](Self::create_owned_migrated); with
+    /// `OWT_TEST_TEMPLATE=0` it is [`create`](Self::create) followed by the
+    /// template's migrations on the pool.
+    ///
+    /// # Panics
+    /// As [`create`](Self::create), or when the template's migrations fail.
+    pub async fn create_migrated(manifest_dir: &str, template: &Template) -> Option<Self> {
+        let owned = std::env::var("OWT_TEST_OWNER").is_ok_and(|v| v == "1");
+        Self::migrated_with(manifest_dir, template, owned).await
+    }
+
+    /// [`create_migrated`](Self::create_migrated) under the owner mode of
+    /// [`create_owned`](Self::create_owned): the template migrates as a role that
+    /// owns its objects and is not a superuser, and the pool works as that role.
+    ///
+    /// # Panics
+    /// As [`create_migrated`](Self::create_migrated), or when the server refuses the
+    /// role.
+    pub async fn create_owned_migrated(manifest_dir: &str, template: &Template) -> Option<Self> {
+        Self::migrated_with(manifest_dir, template, true).await
+    }
+
+    async fn migrated_with(manifest_dir: &str, template: &Template, owned: bool) -> Option<Self> {
+        if std::env::var("OWT_TEST_TEMPLATE").is_ok_and(|v| v == "0") {
+            let db = Self::create_with(manifest_dir, owned).await?;
+            if let Err(e) = (template.migrate)(db.pool.clone()).await {
+                panic!("the template's migrations failed: {e}");
+            }
+            return Some(db);
+        }
+        Self::cloned(manifest_dir, template, owned).await
+    }
+
+    /// A copy of `template`'s database, its schema renamed to the test's name.
+    async fn cloned(manifest_dir: &str, template: &Template, owned: bool) -> Option<Self> {
+        let url = std::env::var("DATABASE_URL")
+            .ok()
+            .filter(|u| !u.is_empty())?;
+        let admin = PgConnectOptions::from_str(&url).expect("DATABASE_URL is a Postgres URL");
+        let host = host_name();
+        let tag = checkout_tag(&host, manifest_dir);
+        let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let name = schema_name(
+            &host,
+            manifest_dir,
+            std::process::id(),
+            process_nonce(),
+            sequence,
+        );
+        let source = format!("owt_tmpl_{}", template.digest(owned));
+        let role = owned.then_some(source.as_str());
+        let mut conn = control(&admin).await.expect("DATABASE_URL connects");
+        // Copies are many and quick, so their process sweeps once per checkout.
+        let first = match SWEPT.lock() {
+            Ok(mut swept) => swept.insert(tag.clone()),
+            Err(_) => true,
+        };
+        if first {
+            sweep(&mut conn, &tag, &name).await;
+        }
+        // A sweep elsewhere may drop the template between the check and the copy;
+        // the copy then fails with `3D000` and the template is built again.
+        let mut tries = 0;
+        loop {
+            let ready = database_exists(&mut conn, &source)
+                .await
+                .expect("the server lists its databases");
+            if !ready && let Err(e) = ensure_template(&admin, template, &source, role, &tag).await {
+                panic!("owt-test: template {source} not built: {e}");
+            }
+            match while_in_use(
+                &mut conn,
+                &format!("CREATE DATABASE {name} TEMPLATE {source}"),
+            )
+            .await
+            {
+                Ok(()) => break,
+                Err(e) if tries < 2 && sqlstate(&e).as_deref() == Some("3D000") => tries += 1,
+                Err(e) => panic!("owt-test: database {name} not copied from {source}: {e}"),
+            }
+        }
+        // From here a failure leaves the copy to the next sweep of this checkout. A
+        // database's ACL is its own, not the template's: the owner gets `CREATE` on it
+        // (from here, as `pg_database` is shared), which renaming its schema needs.
+        if let Some(role) = role {
+            exec(
+                &mut conn,
+                format!("GRANT CREATE ON DATABASE {name} TO {role}"),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("owt-test: copy {name} not set up: {e}"));
+        }
+        let _ = conn.close().await;
+        let mut options = admin
+            .clone()
+            .database(&name)
+            .application_name(&name)
+            .options([("search_path", format!("{name},public"))]);
+        if let Some(role) = role {
+            options = options.options([("role", role)]);
+        }
+        let pool = PgPoolOptions::new()
+            .max_connections(5)
+            .connect_with(options)
+            .await
+            .expect("the copy connects");
+        // On the pool's first connection, which a new database is slow to open, as
+        // the schema's owner (`DATABASE_URL`'s role or the template's).
+        let mut first = pool.acquire().await.expect("the copy connects");
+        exec(
+            &mut first,
+            format!("ALTER SCHEMA {TEMPLATE_SCHEMA} RENAME TO {name}"),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("owt-test: copy {name} not set up: {e}"));
+        drop(first);
+        Some(Self {
+            pool,
+            name,
+            admin,
+            database: true,
+            closed: false,
+        })
     }
 
     async fn create_with(manifest_dir: &str, owned: bool) -> Option<Self> {
@@ -362,6 +951,7 @@ impl TestSchema {
             pool,
             name,
             admin,
+            database: false,
             closed: false,
         })
     }
@@ -383,13 +973,33 @@ impl TestSchema {
     /// dropped open), and after a few seconds ends the sessions of any connection
     /// still out. It gives up after 30 seconds in all. Errors are printed, not
     /// returned, as a drop's are.
+    ///
+    /// A copy of a [`Template`] is dropped from a thread of its own that the test
+    /// does not wait for (`DROP DATABASE` takes a few hundred milliseconds); one the
+    /// process exits before dropping goes with the next sweep of its checkout.
     pub async fn close(mut self) {
         self.closed = true;
         let started = std::time::Instant::now();
         let _ = tokio::time::timeout(POOL_CLOSE_LIMIT, self.pool.close()).await;
+        if self.database {
+            drop_detached(self.admin.clone(), self.name.clone());
+            return;
+        }
         let left = CLEANUP_LIMIT.saturating_sub(started.elapsed());
-        clean_up(&self.admin, &self.name, left).await;
+        clean_up(&self.admin, &self.name, false, left).await;
     }
+}
+
+/// Drop the database `name` from a thread of its own, not waited for.
+fn drop_detached(admin: PgConnectOptions, name: String) {
+    std::thread::spawn(move || {
+        if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            rt.block_on(clean_up(&admin, &name, true, CLEANUP_LIMIT));
+        }
+    });
 }
 
 impl Drop for TestSchema {
@@ -399,6 +1009,11 @@ impl Drop for TestSchema {
         }
         let admin = self.admin.clone();
         let name = self.name.clone();
+        if self.database {
+            // `DROP DATABASE … WITH (FORCE)` ends the pool's sessions itself.
+            drop_detached(admin, name);
+            return;
+        }
         // Drop cannot await, and the caller's runtime may be single-threaded (and
         // blocked here), so a thread of its own runs the cleanup and is joined. The
         // cleanup ends the pool's sessions rather than waiting for the caller's
@@ -410,7 +1025,7 @@ impl Drop for TestSchema {
             else {
                 return;
             };
-            rt.block_on(clean_up(&admin, &name, CLEANUP_LIMIT));
+            rt.block_on(clean_up(&admin, &name, false, CLEANUP_LIMIT));
         })
         .join();
     }
@@ -826,6 +1441,215 @@ mod tests {
             let _ = sqlx::query("DROP EXTENSION IF EXISTS seg")
                 .execute(&mut conn)
                 .await;
+        }
+    }
+
+    /// Objects beyond the library's that a migration may make: an enum, a sequence,
+    /// a view, a trigger function and its trigger, a forced policy and grants.
+    const EXTRA: &str = r"
+        CREATE TYPE mood AS ENUM ('ok', 'meh');
+        CREATE SEQUENCE ticket_seq START 100;
+        CREATE TABLE notes (
+            id bigserial PRIMARY KEY,
+            account_id bigint REFERENCES accounts (id) ON DELETE CASCADE,
+            body text NOT NULL CHECK (body <> ''),
+            m mood NOT NULL DEFAULT 'ok',
+            ticket bigint NOT NULL DEFAULT nextval('ticket_seq'),
+            tenant text DEFAULT current_setting('app.tenant', true)
+        );
+        CREATE INDEX notes_body ON notes (lower(body)) WHERE m = 'ok';
+        CREATE FUNCTION notes_trim() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN NEW.body := btrim(NEW.body); RETURN NEW; END $$;
+        CREATE TRIGGER notes_trim BEFORE INSERT OR UPDATE ON notes
+            FOR EACH ROW EXECUTE FUNCTION notes_trim();
+        INSERT INTO notes (body, tenant) VALUES ('  seeded  ', NULL);
+        ALTER TABLE notes ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE notes FORCE ROW LEVEL SECURITY;
+        CREATE POLICY notes_tenant ON notes
+            USING (tenant = current_setting('app.tenant', true));
+        CREATE VIEW note_bodies AS SELECT id, body FROM notes;
+        GRANT SELECT, INSERT ON notes TO PUBLIC;
+        REVOKE EXECUTE ON FUNCTION notes_trim() FROM PUBLIC;
+    ";
+
+    fn template(label: &str) -> Template {
+        Template::new(label, |pool: PgPool| async move {
+            owt_accounts::migrations::start(&pool, || async {
+                sqlx::raw_sql(EXTRA).execute(&pool).await.map(drop)
+            })
+            .await
+            .map(drop)
+        })
+        .migrator(&owt_accounts::migrations::migrator())
+        .key(EXTRA)
+    }
+
+    /// The schema's catalog as sorted lines, with its name and owner both replaced by
+    /// `<x>` (an owned schema in place is named as its owner, a copy's owner is the
+    /// template's role), read
+    /// with an empty `search_path` so every name comes out qualified.
+    async fn catalog(db: &TestSchema) -> Vec<String> {
+        let mut options = db.admin.clone();
+        if db.database {
+            options = options.database(db.name());
+        }
+        let mut conn = PgConnection::connect_with(&options).await.unwrap();
+        sqlx::raw_sql("SET search_path = ''")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        let owner: String = sqlx::query_scalar(
+            "SELECT nspowner::regrole::text FROM pg_namespace WHERE nspname = $1",
+        )
+        .bind(db.name())
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+        let queries = [
+            // Schema, relations (tables, views, sequences, indexes) and their ACLs.
+            "SELECT format('schema %s %s', nspowner::regrole, nspacl) FROM pg_namespace WHERE nspname = $1",
+            "SELECT format('rel %s %s %s %s %s %s', c.relname, c.relkind, c.relrowsecurity, \
+             c.relforcerowsecurity, c.relowner::regrole, c.relacl) FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1",
+            "SELECT format('col %s.%s %s %s %s', c.relname, a.attname, \
+             format_type(a.atttypid, a.atttypmod), a.attnotnull, pg_get_expr(d.adbin, d.adrelid)) \
+             FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
+             WHERE n.nspname = $1 AND a.attnum > 0 AND NOT a.attisdropped",
+            "SELECT format('con %s %s %s', conrelid::regclass, conname, pg_get_constraintdef(oid)) \
+             FROM pg_constraint WHERE connamespace = $1::regnamespace",
+            "SELECT format('idx %s', pg_get_indexdef(i.indexrelid)) FROM pg_index i \
+             JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relnamespace = $1::regnamespace",
+            "SELECT format('trg %s', pg_get_triggerdef(t.oid)) FROM pg_trigger t \
+             JOIN pg_class c ON c.oid = t.tgrelid \
+             WHERE c.relnamespace = $1::regnamespace AND NOT t.tgisinternal",
+            "SELECT format('pol %s %s %s %s %s %s %s', tablename, policyname, permissive, roles, \
+             cmd, qual, with_check) FROM pg_policies WHERE schemaname = $1",
+            "SELECT format('fn %s %s %s', pg_get_functiondef(p.oid), p.proowner::regrole, p.proacl) \
+             FROM pg_proc p WHERE p.pronamespace = $1::regnamespace AND p.prokind IN ('f', 'p')",
+            "SELECT format('type %s %s %s', t.typname, t.typtype, \
+             (SELECT string_agg(enumlabel, ',' ORDER BY enumsortorder) FROM pg_enum \
+              WHERE enumtypid = t.oid)) FROM pg_type t WHERE t.typnamespace = $1::regnamespace",
+            "SELECT format('seq %s %s %s %s %s', schemaname, sequencename, data_type, start_value, \
+             increment_by) FROM pg_sequences WHERE schemaname = $1",
+            "SELECT format('owned-by %s %s', d.objid::regclass, d.refobjid::regclass) FROM pg_depend d \
+             JOIN pg_class c ON c.oid = d.objid WHERE c.relkind = 'S' AND d.deptype IN ('a', 'i') \
+             AND c.relnamespace = $1::regnamespace",
+            "SELECT format('grant %s %s %s %s', grantor, grantee, table_name, privilege_type) \
+             FROM information_schema.role_table_grants WHERE table_schema = $1",
+        ];
+        let mut lines = Vec::new();
+        for query in queries {
+            let found: Vec<Option<String>> = sqlx::query_scalar(query)
+                .bind(db.name())
+                .fetch_all(&mut conn)
+                .await
+                .unwrap_or_else(|e| panic!("{query}: {e}"));
+            lines.extend(found.into_iter().flatten());
+        }
+        for ledger in [
+            owt_accounts::migrations::LEDGER,
+            "_sqlx_migrations",
+            "notes",
+        ] {
+            let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT format('row {ledger} %s', t) FROM {}.{ledger} t",
+                db.name()
+            )))
+            .fetch_all(&mut conn)
+            .await
+            .unwrap_or_default();
+            // Ledgers record when and how long; the rest of a row must match.
+            lines.extend(rows.iter().map(|r| blank_times(r)));
+        }
+        let _ = conn.close().await;
+        let mut lines: Vec<String> = lines
+            .into_iter()
+            .map(|l| l.replace(&owner, "<x>").replace(db.name(), "<x>"))
+            .collect();
+        lines.sort();
+        lines
+    }
+
+    /// A ledger row with its timestamps and durations blanked.
+    fn blank_times(row: &str) -> String {
+        let re = regex::Regex::new(r#""\d{4}-\d\d-\d\d [^"]*"|,\d+\)$"#).unwrap();
+        re.replace_all(row, "<t>").into_owned()
+    }
+
+    /// A copy of the template holds what migrating a schema in place leaves, under
+    /// both modes: every table, column, default, constraint, index, trigger, policy,
+    /// function, type, sequence, grant and ledger row.
+    #[tokio::test]
+    async fn a_copy_matches_a_schema_migrated_in_place() {
+        for owned in [false, true] {
+            let t = template("owt-test-catalog");
+            let Some(cloned) = TestSchema::cloned(env!("CARGO_MANIFEST_DIR"), &t, owned).await
+            else {
+                return;
+            };
+            let in_place = TestSchema::create_with(env!("CARGO_MANIFEST_DIR"), owned)
+                .await
+                .expect("set");
+            (t.migrate)(in_place.pool().clone()).await.unwrap();
+            let (a, b) = (catalog(&in_place).await, catalog(&cloned).await);
+            assert!(a.len() > 100, "{a:#?}");
+            let only_in_place: Vec<_> = a.iter().filter(|l| !b.contains(l)).collect();
+            let only_cloned: Vec<_> = b.iter().filter(|l| !a.contains(l)).collect();
+            assert!(
+                only_in_place.is_empty() && only_cloned.is_empty(),
+                "owned {owned}: in place only {only_in_place:#?}\ncopy only {only_cloned:#?}"
+            );
+            let current: String = sqlx::query_scalar("SELECT current_schema()")
+                .fetch_one(cloned.pool())
+                .await
+                .unwrap();
+            assert_eq!(current, cloned.name());
+            in_place.close().await;
+            cloned.close().await;
+        }
+    }
+
+    /// Copies taken at once share one template, each a database of its own that goes
+    /// with the test; the owner of an owned copy meets its forced policy.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_copies_share_a_template_and_go_with_their_tests() {
+        let Some(admin) = admin() else {
+            return;
+        };
+        let mut tasks = Vec::new();
+        for i in 0..6 {
+            tasks.push(tokio::spawn(async move {
+                let t = template("owt-test-concurrent");
+                let db = TestSchema::cloned(env!("CARGO_MANIFEST_DIR"), &t, i % 2 == 1)
+                    .await
+                    .expect("set");
+                let seen: i64 = sqlx::query_scalar("SELECT count(*) FROM notes")
+                    .fetch_one(db.pool())
+                    .await
+                    .unwrap();
+                // The seeded row has no tenant: the owner sees none, a superuser one.
+                assert_eq!(seen, i64::from(i % 2 == 0), "copy {i}");
+                let name = db.name().to_owned();
+                db.close().await;
+                name
+            }));
+        }
+        let mut conn = PgConnection::connect_with(&admin).await.unwrap();
+        for task in tasks {
+            let name = task.await.unwrap();
+            // The drop runs on a thread of its own.
+            let mut gone = false;
+            for _ in 0..100 {
+                gone = !database_exists(&mut conn, &name).await.unwrap();
+                if gone {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            assert!(gone, "{name}");
         }
     }
 }
