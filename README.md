@@ -6185,7 +6185,8 @@ jobs:
   runner selector. On a match `rust` and `css` are skipped; the called workflow still
   concludes in success (`tested` passed), so `promote`'s `needs:` holds, and a
   required check on the skipped names counts as passing. A different tree, a failed
-  lookup or a re-run attempt runs the checks. `check-rc` must pass the same inputs as
+  lookup or a re-run attempt runs the checks, unless the first check passed again in
+  that attempt (a re-run of failed jobs runs it and its `record` again). `check-rc` must pass the same inputs as
   `ci` (only `ref` may differ), or nothing matches. It
   needs the promotion to need `ci` in one workflow run, as below (a reusable workflow
   the run calls is the same run); an app that checks the candidate in a workflow run of
