@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.16.4](https://github.com/onewaytek/owt-stack/compare/v0.16.3...v0.16.4) (2026-12-04)
+
+
+### Features
+
+* **llm:** classify OpenAI safety declines widely and keep usage on no_image ([#417](https://github.com/onewaytek/owt-stack/issues/417)) ([3a506cd](https://github.com/onewaytek/owt-stack/commit/3a506cdee24ea26d05381ab403fd7f190adaedae))
+* **test:** migrate once into a template database and copy it per test ([#415](https://github.com/onewaytek/owt-stack/issues/415)) ([dd60428](https://github.com/onewaytek/owt-stack/commit/dd6042805d8567a45cd8622f75aa01a12f352747))
+* **web:** report content security policy violations to a logged route ([#419](https://github.com/onewaytek/owt-stack/issues/419)) ([e2bf4a5](https://github.com/onewaytek/owt-stack/commit/e2bf4a5848814bff0330661999c75ed28dd367f9))
+
+
+### Bug Fixes
+
+* **test:** keep a building template's owner role from another build's sweep ([#418](https://github.com/onewaytek/owt-stack/issues/418)) ([dfdc4c8](https://github.com/onewaytek/owt-stack/commit/dfdc4c83280bf634d14774728b2b03f548d2694d))
+
 ## [0.16.3](https://github.com/onewaytek/owt-stack/compare/v0.16.2...v0.16.3) (2026-12-02)
 
 
