@@ -1,5 +1,5 @@
 //! Text as pages show it: slugs, word truncation, plain text made into paragraphs,
-//! moments and counts in words, and a `LIKE` pattern's literal text.
+//! moments and counts in words, a `LIKE` pattern's literal text, and markup's escaped text.
 //!
 //! A moment is a [`SystemTime`], the one date type the standard library has: a
 //! `time::OffsetDateTime` or a `chrono::DateTime<Utc>` converts with `.into()`. Every
@@ -52,6 +52,33 @@ pub fn truncate_words(v: &str, n: usize) -> String {
         return words.join(" ");
     }
     format!("{} …", words[..n].join(" "))
+}
+
+/// `text` safe inside HTML, XHTML, SVG or XML, as element content or a quoted
+/// attribute value, for markup written by hand rather than through a template:
+/// `&`, `<`, `>`, `"` and `'` become entities, and the characters XML 1.0 forbids
+/// (C0 controls other than tab, line feed and carriage return; U+FFFE and U+FFFF)
+/// are dropped, so the result parses as XML too. Everything else is unchanged.
+///
+/// ```
+/// assert_eq!(owt_web::text::escape("a < b & 'c'\u{7}"), "a &lt; b &amp; &#39;c&#39;");
+/// ```
+#[must_use]
+pub fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            '\t' | '\n' | '\r' => out.push(c),
+            '\u{0}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// HTML-escaped text with paragraphs at blank lines and `<br>` at single newlines.
@@ -256,6 +283,18 @@ pub fn like_escape(term: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escape_covers_markup_and_drops_what_xml_forbids() {
+        assert_eq!(
+            escape(r#"<a href="x">Tom & 'Jerry'</a>"#),
+            "&lt;a href=&quot;x&quot;&gt;Tom &amp; &#39;Jerry&#39;&lt;/a&gt;"
+        );
+        assert_eq!(escape("a\tb\nc\rd"), "a\tb\nc\rd");
+        assert_eq!(escape("x\u{0}\u{8}\u{1b}\u{fffe}y"), "xy");
+        assert_eq!(escape("Crème \u{7f} ✓"), "Crème \u{7f} ✓");
+        assert_eq!(escape(""), "");
+    }
 
     #[test]
     fn helpers() {
