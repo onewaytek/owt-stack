@@ -1869,6 +1869,34 @@ async fn a_local_identity_reaches_an_account_no_password_opens() {
             .unwrap()
             .is_none()
     );
+    // An emailed link still finds it, by any case of the address, while it is active.
+    let found = store::active_by_email(&db.pool, " Desk@Example.com")
+        .await
+        .unwrap()
+        .expect("found by email with password sign-in off");
+    assert_eq!(found.id, desk.id);
+    assert!(
+        store::active_by_email(&db.pool, "")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    sqlx::query("UPDATE accounts SET is_active = false WHERE id = $1")
+        .bind(desk.id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(
+        store::active_by_email(&db.pool, "desk@example.com")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    sqlx::query("UPDATE accounts SET is_active = true WHERE id = $1")
+        .bind(desk.id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
     // Written around the library, the hash is refused too.
     let err = sqlx::query("UPDATE accounts SET password_hash = $2 WHERE id = $1")
         .bind(desk.id)

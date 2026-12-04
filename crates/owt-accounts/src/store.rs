@@ -745,6 +745,28 @@ pub async fn by_email(db: impl PgExecutor<'_>, email: &str) -> sqlx::Result<Opti
     .await
 }
 
+/// The active account with this email, if the email is set, whether or not its
+/// password sign-in is on: for an app's own emailed-link sign-in, where the link is
+/// the way in. An account recovered by staff has password sign-in off and still
+/// opens by link, which [`by_email`] would not find. Never use it to send a
+/// password reset.
+pub async fn active_by_email(
+    db: impl PgExecutor<'_>,
+    email: &str,
+) -> sqlx::Result<Option<Account>> {
+    let email = normalize(email);
+    if email.is_empty() {
+        return Ok(None);
+    }
+    sqlx::query_as::<_, Account>(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM accounts
+         WHERE email <> '' AND lower(email) = $1 AND is_active"
+    )))
+    .bind(email)
+    .fetch_optional(db)
+    .await
+}
+
 /// Every account, by username.
 pub async fn list(db: impl PgExecutor<'_>) -> sqlx::Result<Vec<Account>> {
     sqlx::query_as::<_, Account>(sqlx::AssertSqlSafe(format!(

@@ -1,8 +1,11 @@
 # The Rust toolchain every onewaytek repository builds with: owt-stack's, copied
 # verbatim into each app (templates/rust-toolchain.toml), where rust-ci.yml's template
-# drift check holds the app to the channel of the owt-stack release it pins. Local
-# builds, CI and the image build then run one rustc and one clippy, so a lint a newer
-# toolchain adds arrives everywhere in the same owt-stack release.
+# drift check holds the app to the channel of the owt-stack release it pins. rustup
+# reads it, so local builds, CI and image.yml's default builder (its container,
+# rust:1-trixie, carries rustup) run one rustc and one clippy, and a lint a newer
+# toolchain adds arrives everywhere in the same owt-stack release. The Dockerfile's
+# build stage (hi/rust:1, for local images and `builder: docker`) has no rustup: it
+# builds with the image's packaged rustc, whichever release that is.
 [toolchain]
 channel = "1.100.0"
 components = ["clippy", "rustfmt"]

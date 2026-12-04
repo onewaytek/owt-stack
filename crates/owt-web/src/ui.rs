@@ -59,8 +59,11 @@ impl<S: std::fmt::Display> HtmlSafe for Errors<'_, S> {}
 #[template(
     source = r#"{% let id = self.dom_id() %}<div class="owt-field">
 <label class="owt-label" for="{{ id }}">{{ label }}</label>
-<input class="owt-input{% if error.is_some() %} owt-input-invalid{% endif %}" id="{{ id }}" name="{{ name }}" type="{{ kind }}"{% if kind != "password" && !value.is_empty() %} value="{{ value }}"{% endif %}{% if !autocomplete.is_empty() %} autocomplete="{{ autocomplete }}"{% endif %}{% if required %} required{% endif %}{% if autofocus %} autofocus{% endif %}{% if error.is_some() %} aria-invalid="true" aria-describedby="{{ id }}-error"{% else if !hint.is_empty() %} aria-describedby="{{ id }}-hint"{% endif %}>
-{% if let Some(e) = error %}<p class="owt-field-error" id="{{ id }}-error">{{ e }}</p>
+{% if kind == "select" || kind == "textarea" %}<{{ kind }} class="owt-input{% if error.is_some() %} owt-input-invalid{% endif %}" id="{{ id }}" name="{{ name }}"{% else %}<input class="owt-input{% if error.is_some() %} owt-input-invalid{% endif %}" id="{{ id }}" name="{{ name }}" type="{{ kind }}"{% if kind != "password" && !value.is_empty() %} value="{{ value }}"{% endif %}{% endif %}{% if !autocomplete.is_empty() %} autocomplete="{{ autocomplete }}"{% endif %}{% if required %} required{% endif %}{% if autofocus %} autofocus{% endif %}{% if error.is_some() %} aria-invalid="true" aria-describedby="{{ id }}-error"{% else if !hint.is_empty() %} aria-describedby="{{ id }}-hint"{% endif %}>
+{% if kind == "select" %}{% for (v, l) in options %}<option value="{{ v }}"{% if !value.is_empty() && *v == value %} selected{% endif %}>{{ l }}</option>
+{% endfor %}</select>
+{% else if kind == "textarea" %}{{ value }}</textarea>
+{% endif %}{% if let Some(e) = error %}<p class="owt-field-error" id="{{ id }}-error">{{ e }}</p>
 {% else if !hint.is_empty() %}<p class="owt-hint" id="{{ id }}-hint">{{ hint }}</p>
 {% endif %}</div>
 "#,
@@ -75,10 +78,14 @@ pub struct Field<'a> {
     pub id: &'a str,
     /// The label's text.
     pub label: &'a str,
-    /// The input's `type`: `text`, `email`, `password`, `url`, `number`…
+    /// The input's `type`: `text`, `email`, `password`, `url`, `number`…, or
+    /// `select` for a `<select>` of [`Field::options`], `textarea` for a `<textarea>`.
     pub kind: &'a str,
     /// What was typed, shown again after a refused submission. Never for a password.
+    /// For a select, the value of the option shown selected.
     pub value: &'a str,
+    /// A select's choices as `(value, label)` pairs, in order; empty for an input.
+    pub options: &'a [(&'a str, &'a str)],
     /// Why the value was refused; replaces the hint.
     pub error: Option<&'a str>,
     /// A line under the field.
@@ -102,6 +109,7 @@ impl<'a> Field<'a> {
             label,
             kind,
             value: "",
+            options: &[],
             error: None,
             hint: "",
             autocomplete: "",
@@ -127,6 +135,26 @@ impl<'a> Field<'a> {
     #[must_use]
     pub fn password(name: &'a str, label: &'a str, autocomplete: &'a str) -> Self {
         Self::new("password", name, label).autocomplete(autocomplete)
+    }
+
+    /// A `<select>` of `options`, `(value, label)` pairs in order. [`Field::value`]
+    /// names the selected one; with none matching, the browser shows the first. A
+    /// placeholder choice is an option whose value is empty, with
+    /// [`Field::required`] so the browser refuses it.
+    #[must_use]
+    pub fn select(name: &'a str, label: &'a str, options: &'a [(&'a str, &'a str)]) -> Self {
+        Self {
+            options,
+            ..Self::new("select", name, label)
+        }
+    }
+
+    /// A `<textarea>`, its [`Field::value`] as its text. The markup puts a line break
+    /// after the opening tag, which HTML drops, so a value that starts with one keeps
+    /// it.
+    #[must_use]
+    pub fn textarea(name: &'a str, label: &'a str) -> Self {
+        Self::new("textarea", name, label)
     }
 
     /// An element `id` other than the name (see [`Field::id`]).
@@ -524,6 +552,54 @@ mod tests {
         assert!(
             html.contains(r#"type="password""#)
                 && html.contains(r#"autocomplete="current-password""#)
+        );
+    }
+
+    #[test]
+    fn a_textarea_holds_its_value_escaped_with_its_hint() {
+        let html = Field::textarea("bio", "About you")
+            .value("<hi>\nthere")
+            .hint("A line or two.")
+            .render()
+            .unwrap();
+        assert_eq!(
+            html,
+            "<div class=\"owt-field\">\n\
+             <label class=\"owt-label\" for=\"bio\">About you</label>\n\
+             <textarea class=\"owt-input\" id=\"bio\" name=\"bio\" aria-describedby=\"bio-hint\">\n\
+             &#60;hi&#62;\nthere</textarea>\n\
+             <p class=\"owt-hint\" id=\"bio-hint\">A line or two.</p>\n\
+             </div>\n"
+        );
+    }
+
+    #[test]
+    fn a_select_marks_the_chosen_option_and_escapes_its_choices() {
+        let options = [("", "Choose…"), ("ar", "Arkansas"), ("tn", "<Tennessee>")];
+        let html = Field::select("state", "State", &options)
+            .value("tn")
+            .required()
+            .error(Some("Pick one."))
+            .render()
+            .unwrap();
+        assert_eq!(
+            html,
+            "<div class=\"owt-field\">\n\
+             <label class=\"owt-label\" for=\"state\">State</label>\n\
+             <select class=\"owt-input owt-input-invalid\" id=\"state\" name=\"state\" required \
+             aria-invalid=\"true\" aria-describedby=\"state-error\">\n\
+             <option value=\"\">Choose…</option>\n\
+             <option value=\"ar\">Arkansas</option>\n\
+             <option value=\"tn\" selected>&#60;Tennessee&#62;</option>\n\
+             </select>\n\
+             <p class=\"owt-field-error\" id=\"state-error\">Pick one.</p>\n\
+             </div>\n"
+        );
+        // No `type` or `value` attribute on a select, and nothing selected by default.
+        let plain = Field::select("state", "State", &options).render().unwrap();
+        assert!(
+            !plain.contains("type=") && !plain.contains("selected"),
+            "{plain}"
         );
     }
 

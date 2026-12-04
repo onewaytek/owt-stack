@@ -18,7 +18,9 @@
 #    `timeout` and `env` into the pod; the build fails if they go missing.
 #
 # The images follow a major version (rust:1, nodejs:22, core-runtime:2), so a rebuild
-# picks up their fixes. rust and core-runtime are cut from the same Hummingbird
+# picks up their fixes. hi/rust:1 packages rustc without rustup, so this build ignores
+# rust-toolchain.toml and compiles with the image's rustc; image.yml's default builder
+# honours the pin. rust and core-runtime are cut from the same Hummingbird
 # release, so the binary's glibc matches the runtime's.
 #
 # Copy templates/dockerignore beside it as .dockerignore: both `COPY . .` steps take

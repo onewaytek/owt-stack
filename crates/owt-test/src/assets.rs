@@ -33,7 +33,7 @@ use sha2::{Digest, Sha384};
 ///
 /// # Panics
 /// If `dir` can't be read.
-fn files(dir: &Path, exts: &[&str]) -> Vec<PathBuf> {
+pub(crate) fn files(dir: &Path, exts: &[&str]) -> Vec<PathBuf> {
     let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     let mut out = Vec::new();
     for e in entries.flatten() {
