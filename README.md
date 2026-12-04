@@ -16,7 +16,7 @@ Rust, Axum, SQLx on Postgres, Redis, Askama, htmx and Tailwind, deployed to Open
 | `owt-audit` | an append-only, hash-chained audit log: one chain per tenant, SHA-256 over a canonical encoding, triggers that refuse changes, a verifier (and its clap subcommand, feature `cli`), and anchoring of the chain heads to external write-once storage |
 | `owt-change` | change requests from a site's own pages: a floating "Request a change" button for signed-in admins, and the endpoint that forwards what they ask, with who asked, to a work tracker under the site's key |
 | `owt-bus` | topic fan-out to a replica's sockets and streams, across replicas over Redis pub/sub, with heartbeat, resubscription and resync |
-| `owt-test` | an in-process client with a cookie jar, signed in as an account without Argon2; account fixtures; the router on an ephemeral port; golden-page snapshots; page/fragment agreement; the browser fetches nothing from another origin, and vendored files match their pins |
+| `owt-test` | an in-process client with a cookie jar, signed in as an account without Argon2; account fixtures; the router on an ephemeral port; golden-page snapshots; page/fragment agreement; the browser fetches nothing from another origin, vendored files match their pins, and every class a template names is defined |
 
 Outside the crates:
 
@@ -1142,6 +1142,7 @@ rendering is UTC and rounds down, so two pages show one moment alike.
 | `plural(n, "game", "games")` | the first word for 1, else the second |
 | `like_escape(term)` | `term` with `%`, `_` and `\` literal in a `LIKE`/`ILIKE` pattern |
 | `slugify`, `truncate_words`, `linebreaks` | slugs, word truncation, escaped paragraphs |
+| `escape(text)` | `text` safe in HTML, XHTML, SVG or XML text and quoted attributes, for markup written by hand (an SVG drawing, a feed, an export): `& < > " '` become entities and the characters XML 1.0 forbids are dropped. A template escapes by itself |
 
 `Words::ENGLISH` is the default `Words`; an app in another language builds its own
 (`now`, the `ago` and `until` patterns with `{}` for the span, and a `Unit` for each of
@@ -1973,7 +1974,8 @@ subject ever matches one (a key of `google` is not Google's), and `identities::l
 pair creates an account under it (a number after it when taken) with no email and
 **password sign-in off**; given `None`, it finds only. With password sign-in off,
 `store::authenticate` never finds the account, by username or email, `store::by_email`
-does not either (so a reset by email cannot reach it), and `store::set_password`
+does not either (so a reset by email cannot reach it; an app's own emailed-link sign-in
+looks the address up with `store::active_by_email`, which finds any active account), and `store::set_password`
 refuses it with `Refused::NoPasswordSignIn` (the admin's generated password too).
 `store::set_password_sign_in(&pool, id, false)` turns it off for any account,
 clearing its password and signing it out everywhere (its sessions end and its unused
@@ -5311,6 +5313,28 @@ assets::assert_no_dangling_source_maps("static");
 This is what makes a strict Content-Security-Policy (`headers::Csp`) enforceable:
 nothing legitimate is left for it to block.
 
+**Every class a template names is defined.** Tailwind writes rules only for utilities
+it recognises, so a class it does not know (`btn`, `badge`, a typo) renders unstyled
+while every golden passes. `owt_test::css::assert_template_classes_defined` reads the
+`.html`, `.svg` and `.xml` templates and the **built** stylesheet, and fails on each
+class no selector defines. Classes inside `{% if %}` count; one built around an
+expression (`owt-alert-{{ level }}`) is skipped. The allowlist names script and test
+hooks that nothing styles on purpose, exactly or as a prefix ending in `*`. A missing
+stylesheet fails rather than passes, so the test runs where the stylesheet is built
+(`just css` first); `undefined_classes` returns the list instead of failing.
+
+```rust
+# fn main() {
+# let d = std::env::temp_dir().join(format!("owt-readme-css-{}", std::process::id()));
+# std::fs::create_dir_all(d.join("templates")).unwrap();
+# std::fs::create_dir_all(d.join("static/css")).unwrap();
+# std::fs::write(d.join("templates/base.html"), r#"<button class="owt-button js-copy">Copy</button>"#).unwrap();
+# std::fs::write(d.join("static/css/app.css"), ".owt-button{color:red}").unwrap();
+# std::env::set_current_dir(&d).unwrap();
+owt_test::css::assert_template_classes_defined("templates", "static/css/app.css", &["js-*"]);
+# }
+```
+
 ### Shared components
 
 The pieces every page renders the same way are Askama templates compiled into
@@ -5332,12 +5356,13 @@ use owt_web::ui::{Alerts, ErrorBody, Errors, Field, Pagination};
 
 // A page names the components as fields and writes `{{ alerts }}` where they go.
 #[derive(Template)]
-#[template(source = r#"<form method="post">{{ alerts }}{{ errors }}{{ username }}{{ password }}</form>{{ pages }}"#, ext = "html")]
+#[template(source = r#"<form method="post">{{ alerts }}{{ errors }}{{ username }}{{ password }}{{ state }}</form>{{ pages }}"#, ext = "html")]
 struct SignIn<'a> {
     alerts: Alerts<'a>,
     errors: Errors<'a, String>,
     username: Field<'a>,
     password: Field<'a>,
+    state: Field<'a>,
     pages: Pagination<'a>,
 }
 
@@ -5350,10 +5375,17 @@ let page = SignIn {
     username: Field::text("username", "Username").value("ada").autocomplete("username").required().autofocus(),
     // A password field never echoes its value.
     password: Field::password("password", "Password", "current-password").required(),
+    // A `<select>` of (value, label) pairs; `value` picks the selected one. An empty
+    // value with `required` is a placeholder the browser refuses. `Field::textarea`
+    // is a `<textarea>` holding its value.
+    state: Field::select("state", "State", &[("", "Choose…"), ("ar", "Arkansas"), ("tn", "Tennessee")])
+        .value("tn")
+        .required(),
     pages: Pagination::new(Pager { number: 2, pages: 7 }, &request), // links keep the rest of the query
 };
 let html = page.render()?;
 assert!(html.contains(r#"<div class="owt-alert owt-alert-info" role="status">"#));
+assert!(html.contains(r#"<option value="tn" selected>Tennessee</option>"#));
 assert!(html.contains(r#"href="/people?page=3""#)); // root-relative: the same link in a fragment
 assert!(html.contains(r#"href="/people""#)); // page 1 has one URL, not `/people?page=1`
 
