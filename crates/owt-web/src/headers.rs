@@ -138,10 +138,13 @@ pub async fn security(req: Request, next: Next) -> Response {
 ///     .directive("img-src", "'self' data: https://cdn.example")
 ///     // Chrome applies form-action to the redirect a form's POST answers with.
 ///     .directive("form-action", "'self' https://accounts.google.com")
-///     .report_only(true);
+///     .report_only(true)
+///     // Violations reach the log; mount `csp.reports()` (`Stack` does).
+///     .report_to("/csp-reports");
 /// ```
 ///
-/// Start with [`Csp::report_only`] and read the browser console before enforcing.
+/// Start with [`Csp::report_only`] and read the violations before enforcing; with
+/// [`Csp::report_to`] browsers send them to a route that logs them, enforced or not.
 /// htmx needs `htmx.config.includeIndicatorStyles = false` (or its
 /// `inlineStyleNonce`) and no `hx-on:*` attributes or `eval`-based features, which a
 /// nonce cannot cover. A nonce never covers a `style="…"` attribute either, so the
@@ -161,6 +164,8 @@ struct CspInner {
     directives: Vec<(String, String)>,
     report_only: bool,
     static_policy: bool,
+    /// The report route's path, and the `Reporting-Endpoints` header naming it.
+    reports: Option<(String, HeaderValue)>,
     rendered: Rendered,
 }
 
@@ -175,11 +180,19 @@ enum Rendered {
 
 impl CspInner {
     fn text(&self) -> String {
-        self.directives
+        let mut parts: Vec<String> = self
+            .directives
             .iter()
+            .filter(|(k, _)| {
+                !(self.reports.is_some() && matches!(k.as_str(), "report-uri" | "report-to"))
+            })
             .map(|(k, v)| format!("{k} {v}"))
-            .collect::<Vec<_>>()
-            .join("; ")
+            .collect();
+        if let Some((path, _)) = &self.reports {
+            parts.push(format!("report-uri {path}"));
+            parts.push(format!("report-to {}", crate::csp_report::GROUP));
+        }
+        parts.join("; ")
     }
 
     fn rerender(&mut self) {
@@ -223,6 +236,7 @@ impl Csp {
                 .collect(),
             report_only: false,
             static_policy: false,
+            reports: None,
             rendered: Rendered::Segments(Vec::new()),
         };
         inner.rerender();
@@ -301,6 +315,49 @@ impl Csp {
         self
     }
 
+    /// Ask browsers to report violations to `path` on this origin: the policy gains
+    /// `report-uri` (older browsers) and `report-to` (with a `Reporting-Endpoints`
+    /// header naming `path`), replacing any the app set with
+    /// [`directive`](Self::directive). Works enforced and under
+    /// [`report_only`](Self::report_only). Serve [`reports`](Self::reports) at the same
+    /// path; [`Stack`](crate::stack::Stack) does. See [`crate::csp_report`] for what is
+    /// logged and how the route is bounded.
+    ///
+    /// # Panics
+    /// If `path` does not start with a single `/` (`//host` names another origin), has a
+    /// `.` or `..` segment, or holds anything but ASCII letters, digits,
+    /// `-`, `_`, `.` and `/`.
+    #[must_use]
+    pub fn report_to(mut self, path: &str) -> Self {
+        assert!(
+            path.starts_with('/')
+                && !path.starts_with("//")
+                && !path.split('/').any(|seg| matches!(seg, "." | ".."))
+                && path.len() <= 128
+                && path
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/')),
+            "CSP report path {path:?}"
+        );
+        let endpoints = HeaderValue::try_from(format!("{}=\"{path}\"", crate::csp_report::GROUP))
+            .unwrap_or(HeaderValue::from_static(""));
+        let inner = Arc::make_mut(&mut self.0);
+        inner.reports = Some((path.to_owned(), endpoints));
+        inner.rerender();
+        self
+    }
+
+    /// The route that receives the reports [`report_to`](Self::report_to) asks for, to
+    /// merge outside the session and the cross-origin check (reports carry no cookies
+    /// and may come without `Origin`); an empty router without `report_to`.
+    /// [`Stack`](crate::stack::Stack) merges it itself.
+    pub fn reports(&self) -> axum::Router {
+        match &self.0.reports {
+            Some((path, _)) => crate::csp_report::router(path),
+            None => axum::Router::new(),
+        }
+    }
+
     #[cfg(test)]
     fn render(&self, nonce: &str) -> String {
         match &self.0.rendered {
@@ -338,6 +395,11 @@ impl Csp {
             && let Some(v) = this.header(nonce.as_ref())
         {
             resp.headers_mut().insert(name, v);
+        }
+        if let Some((_, endpoints)) = &this.0.reports {
+            resp.headers_mut()
+                .entry("reporting-endpoints")
+                .or_insert_with(|| endpoints.clone());
         }
         resp
     }

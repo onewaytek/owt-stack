@@ -7,6 +7,7 @@
 //! | module | what it gives an app |
 //! |---|---|
 //! | [`error`] | one handler error type and its HTTP mapping; error pages by marker |
+//! | [`csp_report`] | the route that takes content security policy violation reports and logs a sanitized line |
 //! | [`csrf`] | tokenless cross-origin protection (`Sec-Fetch-Site`, then `Origin`) |
 //! | [`session`] | typed sessions sealed in an encrypted cookie; no server-side store |
 //! | [`flash`] | messages shown once, on the next page, carried in the session |
@@ -30,6 +31,7 @@
 pub mod assets;
 pub mod cache;
 pub mod client_ip;
+pub mod csp_report;
 pub mod csrf;
 pub mod error;
 pub mod flash;

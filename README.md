@@ -367,9 +367,13 @@ pub fn router(key: cookie::Key, assets: Assets, cross_origin: CrossOrigin, pool:
                 }
             }
         });
-    // Report-only while the browser console is read for violations; enforcing
-    // (drop `report_only`) is a step before launch, since report-only blocks nothing.
-    let csp = Csp::new().report_only(true);
+    // Report-only while the violation reports are read; enforcing (drop `report_only`)
+    // is a step before launch, since report-only blocks nothing. `report_to` keeps the
+    // reports coming once enforced, so breakage in the field reaches the log.
+    let csp = Csp::new().report_only(true).report_to("/csp-reports");
+    // The report route: outside the session and `CrossOrigin`, since reports carry no
+    // cookies and may come from a browser's own uploader.
+    let reports = csp.reports();
     let routes = Router::new()
         .route("/healthz", get(owt_web::healthz))
         .route("/readyz", owt_web::readyz(ready_pool));
@@ -381,6 +385,7 @@ pub fn router(key: cookie::Key, assets: Assets, cross_origin: CrossOrigin, pool:
     // `/static`, outside the session: immutable for a fingerprinted URL, `no-cache` else.
     assets.mount(Router::new())
         .merge(pages)
+        .merge(reports)
         .layer(from_fn_with_state(csp, Csp::layer))
         .layer(from_fn(headers::private_by_default))
         .layer(from_fn(headers::security))
@@ -573,7 +578,8 @@ fn router(
     Stack::new(sessions)
         .limits(Limits::default())
         .cross_origin(cross_origin)
-        .csp(Csp::new().report_only(true))
+        // `Stack` mounts the report route outside the session and `CrossOrigin`.
+        .csp(Csp::new().report_only(true).report_to("/csp-reports"))
         .timer(|r| r.layer(from_fn_with_state(HttpTimer("myapp_http_request_seconds"), metrics::http)))
         .accounts(move |r| {
             r.layer(from_fn_with_state(Accounts::new(pool, "/login"), Accounts::load::<session::Data>))
@@ -7808,7 +7814,21 @@ The router example under "Wiring an app" composes the layers; beyond it:
 - The metrics middleware labels by matched route and by method, an invented method
   counting as `other`, so no client can grow the label set (each new set is a
   histogram kept for the life of the process).
-- Start `Csp` in report-only mode and read the browser console before enforcing.
+- Start `Csp` in report-only mode and read the violations before enforcing.
+  `report_to("/csp-reports")` makes the browsers send them, enforced or report-only:
+  the policy gains `report-to csp` (with `Reporting-Endpoints: csp="/csp-reports"`) and
+  `report-uri /csp-reports` for browsers without the Reporting API, and
+  `csp.reports()` is the route that takes both formats (`application/reports+json`,
+  `application/csp-report`). `Stack` mounts it; a hand-built stack merges it outside
+  the session and `CrossOrigin`. Each violation is one WARN line, `content security
+  policy violation`, with `directive` (the effective one), `blocked` (the origin, a
+  scheme such as `data:`, or `inline`/`eval`, never a path or query), `document` (the
+  page's path without its query, opaque segments masked) and `disposition` (`enforce`
+  or `report`); samples, referrers and full URLs are never logged, and at most ten
+  lines come from one request (the rest counted in `more`). The route needs no
+  authentication and bounds itself: a body over 64 KiB is a 413, more than 60
+  reports a minute from one client (an IPv6 /64 is one client; every client shares one
+  budget without `ConnectInfo`) a 429, any other content type a 415.
   htmx needs `htmx.config.includeIndicatorStyles = false` (or its
   `inlineStyleNonce`) and no `hx-on:*` attributes, which a nonce cannot cover.
   Nor can a nonce cover a `style="…"` attribute, so `Csp::new()` blocks every one,
