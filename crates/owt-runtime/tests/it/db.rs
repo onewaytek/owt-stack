@@ -116,6 +116,7 @@ async fn a_migration_retries_when_it_cannot_get_its_table_lock() {
         timeout: Some(Duration::from_millis(200)),
         attempts: 3,
         backoff: Duration::from_millis(50),
+        ..MigrateLock::default()
     };
 
     // The holder reads the table inside a transaction, which excludes the ALTER.
@@ -361,6 +362,7 @@ async fn sqlx_s_own_lock_is_waited_for_without_the_lock_timeout() {
         timeout: Some(Duration::from_millis(100)),
         attempts: 1,
         backoff: Duration::from_millis(50),
+        ..MigrateLock::default()
     };
     migrate_locked_with(&pool, &migrator, None, rand::random::<u32>().into(), fast)
         .await
@@ -403,6 +405,7 @@ async fn a_no_transaction_migration_waits_for_its_lock() {
         timeout: Some(Duration::from_millis(100)),
         attempts: 1,
         backoff: Duration::from_millis(50),
+        ..MigrateLock::default()
     };
     migrate_locked_with(&pool, &migrator, None, rand::random::<u32>().into(), fast)
         .await
@@ -413,5 +416,105 @@ async fn a_no_transaction_migration_waits_for_its_lock() {
         .await
         .unwrap();
     assert_eq!(dirty, 0);
+    drop_fixture(admin, pool, &name, &dir).await;
+}
+
+/// A rolling deploy: the newer release applies a migration, then a pod of the release
+/// before it (a migrator without that file) starts. `migrate_locked` lets it start,
+/// where a bare sqlx run refuses the unknown version; `UnknownApplied::Refuse` refuses
+/// it too.
+#[tokio::test]
+async fn an_older_migrator_starts_after_a_newer_release_migrated() {
+    use owt_runtime::db::{MigrateLock, UnknownApplied, migrate_locked, migrate_locked_with};
+
+    let files = [(
+        "0001_notes.sql",
+        "CREATE TABLE notes (id bigint PRIMARY KEY);",
+    )];
+    let Some((admin, pool, opts, name, dir)) = lock_fixture(&files).await else {
+        return;
+    };
+    let lock_id = i64::from(rand::random::<u32>());
+    let older = Migrator::new(dir.as_path()).await.unwrap();
+    std::fs::write(
+        dir.join("0002_note_body.sql"),
+        "ALTER TABLE notes ADD COLUMN body text;",
+    )
+    .unwrap();
+    let newer = Migrator::new(dir.as_path()).await.unwrap();
+    migrate_locked(&pool, &older, lock_id).await.unwrap();
+    migrate_locked(&pool, &newer, lock_id).await.unwrap();
+
+    migrate_locked(&pool, &older, lock_id)
+        .await
+        .expect("the older release starts against the newer schema");
+    // On a connection of its own: a failed sqlx run keeps sqlx's advisory lock held on
+    // its connection, which closing ends.
+    let mut own = sqlx::PgConnection::connect_with(&opts).await.unwrap();
+    let bare = older.run(&mut own).await.unwrap_err();
+    own.close().await.unwrap();
+    assert!(
+        matches!(bare, sqlx::migrate::MigrateError::VersionMissing(2)),
+        "{bare:?}"
+    );
+    let strict = MigrateLock {
+        unknown: UnknownApplied::Refuse,
+        ..MigrateLock::default()
+    };
+    let refused = migrate_locked_with(&pool, &older, None, lock_id, strict)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            refused.downcast_ref::<sqlx::migrate::MigrateError>(),
+            Some(sqlx::migrate::MigrateError::VersionMissing(2))
+        ),
+        "{refused:?}"
+    );
+    // The newer release still finds everything applied.
+    migrate_locked(&pool, &newer, lock_id).await.unwrap();
+    drop_fixture(admin, pool, &name, &dir).await;
+}
+
+/// A shipped migration whose file changed fails `migrate_locked` however unknown
+/// versions are treated: tolerating a newer release's migrations is not tolerating an
+/// edited one.
+#[tokio::test]
+async fn an_edited_known_migration_still_fails() {
+    use owt_runtime::db::migrate_locked;
+
+    let files = [
+        (
+            "0001_notes.sql",
+            "CREATE TABLE notes (id bigint PRIMARY KEY);",
+        ),
+        (
+            "0002_note_body.sql",
+            "ALTER TABLE notes ADD COLUMN body text;",
+        ),
+    ];
+    let Some((admin, pool, _, name, dir)) = lock_fixture(&files).await else {
+        return;
+    };
+    let lock_id = i64::from(rand::random::<u32>());
+    let shipped = Migrator::new(dir.as_path()).await.unwrap();
+    migrate_locked(&pool, &shipped, lock_id).await.unwrap();
+
+    // The older release's view (no 0002), with 0001 edited after it shipped.
+    std::fs::remove_file(dir.join("0002_note_body.sql")).unwrap();
+    std::fs::write(
+        dir.join("0001_notes.sql"),
+        "CREATE TABLE notes (id bigint PRIMARY KEY, title text);",
+    )
+    .unwrap();
+    let edited = Migrator::new(dir.as_path()).await.unwrap();
+    let failed = migrate_locked(&pool, &edited, lock_id).await.unwrap_err();
+    assert!(
+        matches!(
+            failed.downcast_ref::<sqlx::migrate::MigrateError>(),
+            Some(sqlx::migrate::MigrateError::VersionMismatch(1))
+        ),
+        "{failed:?}"
+    );
     drop_fixture(admin, pool, &name, &dir).await;
 }
