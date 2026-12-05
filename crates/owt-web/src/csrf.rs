@@ -231,15 +231,18 @@ fn logged_route(req: &Request) -> String {
 /// more, `@`, a percent escape or any other punctuation.
 pub(crate) fn masked_path(path: &str) -> String {
     path.split('/')
-        .map(|seg| {
-            let word = |b: u8| b.is_ascii_lowercase() || matches!(b, b'-' | b'_' | b'.');
-            let readable = seg.len() < 16
-                && seg.bytes().all(|b| word(b) || b.is_ascii_digit())
-                && (seg.len() < 8 || seg.bytes().all(word));
-            if readable { seg } else { "{masked}" }
-        })
+        .map(|seg| if opaque(seg) { "{masked}" } else { seg })
         .collect::<Vec<_>>()
         .join("/")
+}
+
+/// Whether [`masked_path`] masks `seg`.
+pub(crate) fn opaque(seg: &str) -> bool {
+    let word = |b: u8| b.is_ascii_lowercase() || matches!(b, b'-' | b'_' | b'.');
+    let readable = seg.len() < 16
+        && seg.bytes().all(|b| word(b) || b.is_ascii_digit())
+        && (seg.len() < 8 || seg.bytes().all(word));
+    !readable
 }
 
 fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
