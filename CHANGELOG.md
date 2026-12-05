@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.5](https://github.com/onewaytek/owt-stack/compare/v0.16.4...v0.16.5) (2026-12-04)
+
+
+### Features
+
+* shared markup escaper, Field select/textarea, email lookup, CSS class check ([#421](https://github.com/onewaytek/owt-stack/issues/421)) ([d1e56cf](https://github.com/onewaytek/owt-stack/commit/d1e56cfa022e67c6d882281dd4b5e790fd5fc6bf))
+
 ## [0.16.4](https://github.com/onewaytek/owt-stack/compare/v0.16.3...v0.16.4) (2026-12-04)
 
 
