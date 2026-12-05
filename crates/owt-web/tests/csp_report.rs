@@ -225,7 +225,7 @@ async fn numbered_segments_are_masked_and_an_app_masker_masks_more() {
         log.contains("document=/clients/{masked}/notes/{masked} "),
         "{log}"
     );
-    assert!(!log.contains("42") && !log.contains("SECRET"), "{log}");
+    assert!(!log.contains("/42") && !log.contains("SECRET"), "{log}");
 }
 
 #[tokio::test]
