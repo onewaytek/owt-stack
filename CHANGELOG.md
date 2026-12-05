@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.6](https://github.com/onewaytek/owt-stack/compare/v0.16.5...v0.16.6) (2026-12-05)
+
+
+### Features
+
+* **templates:** vendor the crypto opt-level profile and keep dev-db's merge-base tree warm ([#424](https://github.com/onewaytek/owt-stack/issues/424)) ([2183fa6](https://github.com/onewaytek/owt-stack/commit/2183fa65ca7f71410cc22b4a36ce4fcc95d76b88))
+
 ## [0.16.5](https://github.com/onewaytek/owt-stack/compare/v0.16.4...v0.16.5) (2026-12-04)
 
 
