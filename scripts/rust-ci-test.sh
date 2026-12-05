@@ -37,6 +37,14 @@ awk '
 grep -qF 'GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraHeader"' "$work/unbuilt.sh" && c=yes || c=no
 check "unbuilt: git carries the token, for the server only" "$c" yes
 
+# css-for-tests builds the stylesheet in the rust job, before the checks run, and only when asked.
+css_line=$(grep -n 'name: Build the stylesheet for the tests' "$wf/rust-ci.yml" | cut -d: -f1)
+check_line=$(grep -n "name: The app.s gate" "$wf/rust-ci.yml" | head -1 | cut -d: -f1)
+{ [ -n "$css_line" ] && [ -n "$check_line" ] && [ "$css_line" -lt "$check_line" ]; } && c=yes || c=no
+check "css-for-tests: the stylesheet is built before cargo test" "$c" yes
+grep -qxF "        if: \${{ inputs.css-for-tests && inputs.css-script != '' }}" "$wf/rust-ci.yml" && c=yes || c=no
+check "css-for-tests: opt-in and needs a css-script" "$c" yes
+
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 src="$work/src"
 git init -q -b main "$src"
