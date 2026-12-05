@@ -15,6 +15,11 @@
 //! ignores the versions it no longer has (see the README's upgrade notes, and
 //! [`forget_copies`]).
 //!
+//! [`run`] tolerates versions in [`LEDGER`] that [`ALL`] does not have: a newer release
+//! of this crate recorded them, and a pod of the release before it is starting during a
+//! rolling deploy. Each entry is backward compatible with the release before it, as
+//! `owt_runtime::db::UnknownApplied` asks of an app's own migrations.
+//!
 //! **A shipped migration is frozen.** sqlx records each applied migration's checksum,
 //! here and in an app that adopted copies, and refuses a migration whose text
 //! changed. Every change to the schema is a new entry appended to [`ALL`]; a test pins
@@ -299,7 +304,11 @@ fn version_of(i: usize) -> i64 {
 }
 
 async fn run_locked(conn: &mut PgConnection) -> Result<Migrated, MigrationError> {
-    let migrator = migrator();
+    // Versions a newer release of this crate recorded (a rolling deploy's older pod
+    // starting after the newer one migrated) are left as they are; an entry whose
+    // checksum changed still fails.
+    let mut migrator = migrator();
+    migrator.set_ignore_missing(true);
     let before = recorded(conn).await?;
     let rows = app_ledger(conn).await?;
     let pending = |i: usize| !before.contains(&version_of(i));

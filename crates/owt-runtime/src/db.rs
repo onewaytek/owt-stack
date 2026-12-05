@@ -252,6 +252,9 @@ fn warn_if_unverified(opts: &PgConnectOptions) {
 /// A migration that needs a different bound for itself starts with
 /// `SET LOCAL lock_timeout = '30s';`: each migration runs in its own transaction, and
 /// that setting replaces this one until the transaction ends.
+///
+/// It also says what the run does about migrations its ledger records but the
+/// migrator does not know ([`UnknownApplied`]).
 #[derive(Clone, Copy, Debug)]
 pub struct MigrateLock {
     /// Postgres's `lock_timeout` while migrating (5 s by default); `None` waits
@@ -262,7 +265,50 @@ pub struct MigrateLock {
     pub attempts: u32,
     /// Pause after the first timed-out run (1 s by default), doubling after each.
     pub backoff: Duration,
+    /// Migrations the ledger records as applied that the migrator does not know
+    /// ([`UnknownApplied::Tolerate`] by default, for rolling deploys).
+    pub unknown: UnknownApplied,
 }
+
+/// What a run does about a version its ledger records as applied that the migrator
+/// does not have: a newer release's migration, met by a pod of the release before it
+/// that starts (or restarts) during or after a rolling deploy.
+///
+/// Either way, a migration the migrator does know must match the checksum the ledger
+/// recorded for it: a shipped migration whose file changed fails every start
+/// (`VersionMismatch`), in CI, under `just migrate` and in production alike.
+///
+/// Tolerating them is the rolling-deploy contract: each release's migrations must be
+/// backward compatible with the release before it (add a column, table or index; drop
+/// or rename only in a later release, once no running binary reads the old shape),
+/// because pods of both releases run against the migrated schema.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UnknownApplied {
+    /// Start anyway, logging the versions (the default). The migrator applies the
+    /// migrations it knows that are pending, and leaves the newer ones as they are.
+    #[default]
+    Tolerate,
+    /// Refuse them, as a bare `sqlx::migrate!()` does (`VersionMissing`), unless the
+    /// migrator itself was told to ignore them (`set_ignore_missing(true)`). For a
+    /// check that no release has applied migrations unknown to this one.
+    Refuse,
+}
+
+impl std::str::FromStr for UnknownApplied {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> anyhow::Result<Self> {
+        match s {
+            "tolerate" => Ok(Self::Tolerate),
+            "refuse" => Ok(Self::Refuse),
+            _ => anyhow::bail!("{UNKNOWN_APPLIED_VAR} is not 'tolerate' or 'refuse': {s:?}"),
+        }
+    }
+}
+
+/// The variable [`MigrateLock::from_env`] reads [`MigrateLock::unknown`] from:
+/// `tolerate` or `refuse`.
+pub const UNKNOWN_APPLIED_VAR: &str = "MIGRATE_UNKNOWN_APPLIED";
 
 impl Default for MigrateLock {
     fn default() -> Self {
@@ -270,17 +316,20 @@ impl Default for MigrateLock {
             timeout: Some(Duration::from_secs(5)),
             attempts: 5,
             backoff: Duration::from_secs(1),
+            unknown: UnknownApplied::Tolerate,
         }
     }
 }
 
 impl MigrateLock {
-    /// The defaults, with `MIGRATE_LOCK_TIMEOUT_MS` (`0` for no limit) and
-    /// `MIGRATE_LOCK_ATTEMPTS` read when set; this is what [`migrate_locked`] uses.
+    /// The defaults, with `MIGRATE_LOCK_TIMEOUT_MS` (`0` for no limit),
+    /// `MIGRATE_LOCK_ATTEMPTS` and `MIGRATE_UNKNOWN_APPLIED` ([`UNKNOWN_APPLIED_VAR`])
+    /// read when set; this is what [`migrate_locked`] uses.
     ///
     /// # Errors
     ///
-    /// When a variable is set and is not a whole number.
+    /// When a number is set and is not a whole number, or `MIGRATE_UNKNOWN_APPLIED`
+    /// is set to anything but `tolerate` or `refuse`.
     pub fn from_env() -> anyhow::Result<Self> {
         let mut lock = Self::default();
         if let Some(ms) = crate::env::var("MIGRATE_LOCK_TIMEOUT_MS") {
@@ -293,6 +342,9 @@ impl MigrateLock {
             lock.attempts = n
                 .parse()
                 .map_err(|_| anyhow::anyhow!("MIGRATE_LOCK_ATTEMPTS is not a number: {n:?}"))?;
+        }
+        if let Some(v) = crate::env::var(UNKNOWN_APPLIED_VAR) {
+            lock.unknown = v.parse()?;
         }
         Ok(lock)
     }
@@ -312,6 +364,12 @@ impl MigrateLock {
 /// without that limit: both are taken before the timeout is set. A run with a
 /// `-- no-transaction` migration still to apply gets no timeout at all: such a
 /// migration that fails leaves its ledger row dirty, which no retry gets past.
+///
+/// Versions the ledger records that `migrator` does not know (a newer release's, met
+/// during a rolling deploy) are tolerated and logged, not refused as a bare
+/// `sqlx::migrate!()` run refuses them; a known migration whose checksum changed still
+/// fails. See [`UnknownApplied`] for the contract that makes this safe, and for
+/// `MIGRATE_UNKNOWN_APPLIED=refuse`.
 pub async fn migrate_locked(
     pool: &PgPool,
     migrator: &Migrator,
@@ -372,6 +430,13 @@ async fn locked(
     lock_id: i64,
     lock: MigrateLock,
 ) -> anyhow::Result<()> {
+    let tolerant;
+    let migrator = if lock.unknown == UnknownApplied::Tolerate && !migrator.ignore_missing {
+        tolerant = ignoring_missing(migrator);
+        &tolerant
+    } else {
+        migrator
+    };
     let attempts = lock.attempts.max(1);
     let mut pause = lock.backoff;
     for attempt in 1.. {
@@ -391,6 +456,20 @@ async fn locked(
         }
     }
     unreachable!("the loop returns on its last attempt")
+}
+
+/// `migrator` as it is, but ignoring applied versions it does not have. sqlx's
+/// `Migrator` is not `Clone`; its fields are public (for `migrate!()`), and naming
+/// every one makes a field sqlx adds a compile error here rather than a setting lost.
+fn ignoring_missing(migrator: &Migrator) -> Migrator {
+    Migrator {
+        migrations: migrator.migrations.clone(),
+        ignore_missing: true,
+        locking: migrator.locking,
+        no_tx: migrator.no_tx,
+        table_name: migrator.table_name.clone(),
+        create_schemas: migrator.create_schemas.clone(),
+    }
 }
 
 async fn attempt_locked(
@@ -488,6 +567,17 @@ async fn run_held(
             .execute(&mut *conn)
             .await?;
     }
+    if migrator.ignore_missing {
+        let unknown = unknown_applied(conn, migrator).await?;
+        if !unknown.is_empty() {
+            tracing::info!(
+                ?unknown,
+                table = %migrator.table_name,
+                "the ledger records migrations this binary does not know (a newer \
+                 release's, or adopted copies); starting with them"
+            );
+        }
+    }
     // On the connection itself, not through `Acquire`, so the future is `Send` for any
     // lifetime and a start can be spawned.
     migrator.run_direct(target, &mut *conn, false).await?;
@@ -542,6 +632,28 @@ async fn pending_no_tx(
     .fetch_all(&mut *conn)
     .await?;
     Ok(candidates.iter().any(|v| !applied.contains(v)))
+}
+
+/// The versions `migrator`'s ledger records as applied that `migrator` does not have.
+async fn unknown_applied(
+    conn: &mut sqlx::PgConnection,
+    migrator: &Migrator,
+) -> sqlx::Result<Vec<i64>> {
+    let table = &migrator.table_name;
+    let exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+        .bind(table.as_ref())
+        .fetch_one(&mut *conn)
+        .await?;
+    if !exists {
+        return Ok(Vec::new());
+    }
+    let known: Vec<i64> = migrator.iter().map(|m| m.version).collect();
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT version FROM {table} WHERE version <> ALL($1) ORDER BY version"
+    )))
+    .bind(&known)
+    .fetch_all(&mut *conn)
+    .await
 }
 
 /// `role` as a quoted SQL identifier, for a statement that cannot bind one (`GRANT`):
@@ -608,6 +720,24 @@ pub async fn grant_runtime(pool: &PgPool, role: &str) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unknown_applied_parses_its_two_words_only() {
+        use super::UnknownApplied;
+        assert_eq!(
+            "tolerate".parse::<UnknownApplied>().unwrap(),
+            UnknownApplied::Tolerate
+        );
+        assert_eq!(
+            "refuse".parse::<UnknownApplied>().unwrap(),
+            UnknownApplied::Refuse
+        );
+        assert!("Refuse".parse::<UnknownApplied>().is_err());
+        assert_eq!(
+            super::MigrateLock::default().unknown,
+            UnknownApplied::Tolerate
+        );
+    }
+
     #[test]
     fn the_pool_size_comes_from_db_pool_max() {
         use crate::env::Vars;
