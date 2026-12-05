@@ -15,22 +15,29 @@
 //! - `blocked`: the blocked resource's origin (`https://cdn.example`), its scheme
 //!   (`data:`, `blob:`, `chrome-extension:`) or the browser's keyword (`inline`,
 //!   `eval`), never its path or query;
-//! - `document`: the page's path, without its query, opaque segments masked as
-//!   cross-origin refusals mask them (`/reset/{masked}`);
+//! - `document`: the page's path, without its query or fragment, every segment that
+//!   could name a record or carry a token masked: one with a digit (`/items/{masked}`),
+//!   and one cross-origin refusals mask as opaque (`/reset/{masked}`: upper case,
+//!   punctuation, a percent escape, 16 bytes or more). Under
+//!   [`Csp::mask_with`](crate::headers::Csp::mask_with) the app's rule masks more;
 //! - `disposition`: `enforce` (blocked) or `report` (report-only), or `unknown`.
 //!
 //! Script samples, source files, referrers and full URLs are never logged. At most
 //! [`LOGGED_PER_REQUEST`] lines come from one request; the rest are counted in a
 //! field of the last line (`more`).
 //!
-//! Reports carry no credentials and come from any page under the policy, so the route
-//! has no authentication and sits outside the session and the cross-origin check
-//! ([`Stack`](crate::stack::Stack) mounts it there). What bounds it instead: a body
-//! over [`BODY_BYTES`] is a 413, a client over [`PER_MINUTE`] reports a minute (an
+//! Reports come from any page under the policy, often from the browser's own uploader
+//! without `Origin`, so the route has no authentication and sits outside the session
+//! and the cross-origin check ([`Stack`](crate::stack::Stack) mounts it there). A
+//! same-origin report can still carry the visitor's cookies; the route never reads
+//! them, nor any header but `Content-Type`. What bounds it instead: a body over
+//! [`BODY_BYTES`] is a 413 (masking works on the parsed report, after the cap, so it
+//! never turns an accepted body into a refused one), a client over [`PER_MINUTE`] reports a minute (an
 //! IPv6 address counted by its /64) gets a 429, and anything but the two formats is a
 //! 415. A client's address is [`ClientIp::of`]; without one (no `ConnectInfo`), every
 //! client shares one budget.
 
+use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -66,13 +73,46 @@ const ORIGIN_MAX: usize = 100;
 /// The endpoint name `report-to` and `Reporting-Endpoints` share.
 pub(crate) const GROUP: &str = "csp";
 
+/// An app's extra rule for the logged `document`: `true` masks the segment.
+#[derive(Clone, Default)]
+pub(crate) struct Masker(Option<Arc<MaskFn>>);
+
+type MaskFn = dyn Fn(&str) -> bool + Send + Sync;
+
+impl Masker {
+    pub(crate) fn new(mask: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
+        Self(Some(Arc::new(mask)))
+    }
+
+    /// Whether `seg` is logged as `{masked}`: the default rule, then the app's.
+    fn masks(&self, seg: &str) -> bool {
+        if seg.is_empty() {
+            return false;
+        }
+        crate::csrf::opaque(seg)
+            || seg.bytes().any(|b| b.is_ascii_digit())
+            || self.0.as_ref().is_some_and(|mask| mask(seg))
+    }
+}
+
+impl fmt::Debug for Masker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "Masker(app)"
+        } else {
+            "Masker(default)"
+        })
+    }
+}
+
 /// The route at `path` that receives reports, with its own rate limiter.
-pub(crate) fn router(path: &str) -> Router {
+pub(crate) fn router(path: &str, masker: Masker) -> Router {
     let limiter = Arc::new(Limiter {
         clients: RateLimiter::keyed(Quota::per_minute(
             NonZeroU32::new(PER_MINUTE).unwrap_or(NonZeroU32::MIN),
         )),
         calls: AtomicU32::new(0),
+        masker,
     });
     Router::new().route(path, post(receive)).with_state(limiter)
 }
@@ -80,6 +120,7 @@ pub(crate) fn router(path: &str) -> Router {
 struct Limiter {
     clients: DefaultKeyedRateLimiter<IpAddr>,
     calls: AtomicU32,
+    masker: Masker,
 }
 
 impl Limiter {
@@ -128,10 +169,13 @@ async fn receive(State(limiter): State<Arc<Limiter>>, req: Request) -> StatusCod
     let Ok(json) = serde_json::from_slice::<Value>(&bytes) else {
         return StatusCode::BAD_REQUEST;
     };
+    // Masking reads the parsed report, after the body cap above.
     let violations = if batch {
-        batch_violations(&json)
+        batch_violations(&json, &limiter.masker)
     } else {
-        legacy_violation(&json).into_iter().collect()
+        legacy_violation(&json, &limiter.masker)
+            .into_iter()
+            .collect()
     };
     log(&violations);
     StatusCode::NO_CONTENT
@@ -161,11 +205,17 @@ pub(crate) struct Violation {
 }
 
 impl Violation {
-    fn new(directive: &str, blocked: &str, document: &str, disposition: &str) -> Self {
+    fn new(
+        directive: &str,
+        blocked: &str,
+        document: &str,
+        disposition: &str,
+        masker: &Masker,
+    ) -> Self {
         Self {
             directive: directive_name(directive),
             blocked: blocked_source(blocked),
-            document: document_path(document),
+            document: document_path(document, masker),
             disposition: match disposition {
                 "enforce" => "enforce",
                 "report" => "report",
@@ -182,20 +232,21 @@ fn text<'a>(object: &'a Value, keys: &[&str]) -> &'a str {
 }
 
 /// `{"csp-report": {...}}`, as `report-uri` sends it.
-fn legacy_violation(json: &Value) -> Option<Violation> {
+fn legacy_violation(json: &Value, masker: &Masker) -> Option<Violation> {
     let r = json.get("csp-report").filter(|r| r.is_object())?;
     Some(Violation::new(
         text(r, &["effective-directive", "violated-directive"]),
         text(r, &["blocked-uri"]),
         text(r, &["document-uri"]),
         text(r, &["disposition"]),
+        masker,
     ))
 }
 
 /// `[{"type": "csp-violation", "body": {...}}, ...]`, as the Reporting API sends it.
 /// Reports of other types (the same endpoint may be named by other policies) are
 /// skipped.
-fn batch_violations(json: &Value) -> Vec<Violation> {
+fn batch_violations(json: &Value, masker: &Masker) -> Vec<Violation> {
     json.as_array()
         .into_iter()
         .flatten()
@@ -207,6 +258,7 @@ fn batch_violations(json: &Value) -> Vec<Violation> {
                 text(b, &["blockedURL"]),
                 text(b, &["documentURL"]),
                 text(b, &["disposition"]),
+                masker,
             )
         })
         .collect()
@@ -270,8 +322,8 @@ fn blocked_source(raw: &str) -> String {
     }
 }
 
-/// The page's path, without query or fragment, opaque segments masked.
-fn document_path(raw: &str) -> String {
+/// The page's path, without query or fragment, segments masked as `masker` says.
+fn document_path(raw: &str, masker: &Masker) -> String {
     let Ok(u) = url::Url::parse(raw) else {
         return "unknown".to_owned();
     };
@@ -279,7 +331,12 @@ fn document_path(raw: &str) -> String {
     if !matches!(u.scheme(), "http" | "https") {
         return "unknown".to_owned();
     }
-    let mut path = crate::csrf::masked_path(u.path());
+    let mut path = u
+        .path()
+        .split('/')
+        .map(|seg| if masker.masks(seg) { "{masked}" } else { seg })
+        .collect::<Vec<_>>()
+        .join("/");
     if path.len() > 200 {
         // A URL's path is ASCII (percent-encoded), so any index is a boundary.
         path.truncate(200);
@@ -317,24 +374,46 @@ mod tests {
         assert_eq!(blocked_source(&long), "other");
     }
 
+    fn document(raw: &str) -> String {
+        document_path(raw, &Masker::default())
+    }
+
     #[test]
-    fn document_is_the_masked_path_without_query() {
+    fn document_is_the_masked_path_without_query_or_fragment() {
         assert_eq!(
-            document_path("https://app.test/items/42/edit?email=a@b.test#f"),
-            "/items/42/edit"
+            document("https://app.test/items/42/edit?email=a@b.test#f"),
+            "/items/{masked}/edit"
         );
+        assert_eq!(document("https://app.test/v2/p7/x"), "/{masked}/{masked}/x");
         assert_eq!(
-            document_path("https://app.test/reset/AbCdEfGhIjKlMnOp"),
+            document("https://app.test/reset/AbCdEfGhIjKlMnOp"),
             "/reset/{masked}"
         );
-        assert_eq!(document_path("garbage"), "unknown");
-        assert_eq!(
-            document_path("data:text/html,x\ndisposition=report"),
-            "unknown"
-        );
-        assert_eq!(document_path("https://app.test/a%0Ab"), "/{masked}");
+        assert_eq!(document("https://app.test/clients/smith"), "/clients/smith");
+        assert_eq!(document("https://app.test/"), "/");
+        assert_eq!(document("https://app.test/a/"), "/a/");
+        assert_eq!(document("garbage"), "unknown");
+        assert_eq!(document("data:text/html,x\ndisposition=report"), "unknown");
+        assert_eq!(document("https://app.test/a%0Ab"), "/{masked}");
         let long = format!("https://app.test/{}", "a/".repeat(300));
-        assert!(document_path(&long).len() <= 200 + '…'.len_utf8());
+        assert!(document(&long).len() <= 200 + '…'.len_utf8());
+    }
+
+    #[test]
+    fn an_app_masker_masks_more_and_never_less() {
+        const ROUTE_WORDS: &[&str] = &["clients", "edit", "notes"];
+        let masker = Masker::new(|seg| !ROUTE_WORDS.contains(&seg));
+        assert_eq!(
+            document_path("https://app.test/clients/smith/notes?q=1", &masker),
+            "/clients/{masked}/notes"
+        );
+        // The default still masks what the app's rule would keep.
+        let lax = Masker::new(|_| false);
+        assert_eq!(
+            document_path("https://app.test/clients/42/AbCdEfGh", &lax),
+            "/clients/{masked}/{masked}"
+        );
+        assert_eq!(format!("{masker:?}"), "Masker(app)");
     }
 
     #[test]
@@ -355,15 +434,19 @@ mod tests {
             "script-sample": "secret",
         }});
         assert_eq!(
-            legacy_violation(&legacy),
+            legacy_violation(&legacy, &Masker::default()),
             Some(Violation::new(
                 "img-src",
                 "https://evil.test",
                 "https://app.test/p",
-                "enforce"
+                "enforce",
+                &Masker::default(),
             ))
         );
-        assert_eq!(legacy_violation(&serde_json::json!([1])), None);
+        assert_eq!(
+            legacy_violation(&serde_json::json!([1]), &Masker::default()),
+            None
+        );
         let batch = serde_json::json!([
             {"type": "deprecation", "body": {"id": "x"}},
             {"type": "csp-violation", "body": {
@@ -374,7 +457,7 @@ mod tests {
                 "sample": "alert(1)",
             }},
         ]);
-        let v = batch_violations(&batch);
+        let v = batch_violations(&batch, &Masker::default());
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].directive, "script-src-elem");
         assert_eq!(v[0].blocked, "inline");
