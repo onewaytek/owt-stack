@@ -83,9 +83,9 @@ migrate:
 # `migrate_command` runs first as it is (with SQLX_OFFLINE=true for an app that builds
 # its binary to migrate). When that fails, which an app on owt-accounts' ledger does as
 # soon as the branch adds a query its .sqlx/ does not hold yet, the binary is built
-# from the branch's merge base with origin/main instead (a detached worktree with a
+# from the branch's merge base with origin/main instead (a detached worktree at DEV_DB_TARGET/tree with a
 # target/ of its own, so the branch's build stays as it is: DEV_DB_TARGET, by default
-# target/dev-db-base, which stays warm across runs, is removed by `cargo clean`, and
+# target/dev-db-base, which stays warm across runs, tree included, is removed by `cargo clean`, and
 # needs the disk of a cold build, several GB), so the libraries' migrations and main's
 # run, and then sqlx-cli applies the branch's own migrations, which needs no build.
 #
@@ -109,10 +109,19 @@ dev-db:
         if ! ( {{ migrate_command }} ) >&2; then
             base=$(git merge-base HEAD origin/main)
             echo "dev-db: migrating with the build at the merge base ($base), then sqlx-cli" >&2
-            tmp=$(mktemp -d)
-            git worktree add -q --detach "$tmp/tree" "$base" >&2
-            trap 'git worktree remove --force "$tmp/tree" >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
-            (cd "$tmp/tree" && export CARGO_TARGET_DIR="${DEV_DB_TARGET:-$top/target/dev-db-base}" && {{ migrate_command }}) >&2
+            dir=${DEV_DB_TARGET:-$top/target/dev-db-base}
+            tree=$dir/tree
+            # A fixed path, so cargo's fingerprints of the app's own crates stay valid
+            # between runs; --force reuses a registration whose directory `cargo clean`
+            # removed.
+            if [ -e "$tree/.git" ]; then
+                git -C "$tree" checkout -q -f --detach "$base" >&2
+            else
+                git worktree prune >&2
+                mkdir -p "$dir"
+                git worktree add -q --force --detach "$tree" "$base" >&2
+            fi
+            (cd "$tree" && export CARGO_TARGET_DIR=$dir && {{ migrate_command }}) >&2
             sqlx migrate run >&2
         fi
     fi

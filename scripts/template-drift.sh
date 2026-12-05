@@ -18,6 +18,9 @@
 #   other than the pinned one (when a pinned commit is given);
 # - a line of templates/lints.toml missing from, or changed in, the app's Cargo.toml
 #   ([lints.*] or [workspace.lints.*]);
+# - a `[profile.dev.package.NAME]` section of templates/crypto-profile.toml, for a NAME
+#   in the app's Cargo.lock, missing from the app's Cargo.toml or without the same
+#   `opt-level`;
 # - a group-level allow (`all`, `pedantic`, `correctness`, `suspicious`, `style`,
 #   `complexity`, `perf`, `cargo`, `nursery`, `restriction`; rust's `warnings`) in any
 #   lint table of the app: extras allow single lints, each with why;
@@ -105,6 +108,27 @@ if [ -f "$app/Cargo.toml" ]; then
     while IFS= read -r line; do
         grep -qxF -- "$line" <<<"$have" || problem "Cargo.toml lacks templates/lints.toml's ${line%% *} line '${line#* }'"
     done < <(lints "$t/lints.toml")
+fi
+
+# The crypto profile: `opt-level` per `[profile.dev.package.NAME]`, as "NAME LEVEL" lines.
+profiles() {
+    awk '
+        /^[[:space:]]*\[/ {
+            s = $0; gsub(/[[:space:]]/, "", s); name = ""
+            if (s ~ /^\[profile\.dev\.package\.[^.\]]+\]$/) { name = s; sub(/^\[profile\.dev\.package\./, "", name); sub(/\]$/, "", name) }
+            next
+        }
+        name != "" && /^[[:space:]]*opt-level[[:space:]]*=/ { v = $0; sub(/[[:space:]]*#.*/, "", v); sub(/^[^=]*=[[:space:]]*/, "", v); print name, v }
+    ' "$1"
+}
+if [ -f "$app/Cargo.toml" ] && [ -f "$app/Cargo.lock" ]; then
+    locked=$(sed -n 's/^name = "\(.*\)"$/\1/p' "$app/Cargo.lock")
+    have=$(profiles "$app/Cargo.toml")
+    while read -r name level; do
+        grep -qxF -- "$name" <<<"$locked" || continue
+        grep -qxF -- "$name $level" <<<"$have" ||
+            problem "Cargo.toml lacks templates/crypto-profile.toml's [profile.dev.package.$name] opt-level = $level"
+    done < <(profiles "$t/crypto-profile.toml")
 fi
 
 # Group-level allows, in every manifest's lint tables.
