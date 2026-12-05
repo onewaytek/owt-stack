@@ -38,7 +38,7 @@ Outside the crates:
 | `scripts/bao-set.sh` | `env.sh` for OpenBao: writes an app environment's secrets from an `env.env` where `charts/owt-app`'s ExternalSecrets read them |
 | `templates/owt.just`, `templates/justfile`, `templates/compose.yaml` | the commands every app answers to (`just check`, `just audit`, `just db`, `just dev-db`, `just dev`, `just hooks`, `just drift`), vendored verbatim as `owt.just` and imported by the app's own `justfile`, and Postgres and Redis for them ("Scaffolding") |
 | `templates/githooks/pre-push` | an app's `.githooks/pre-push`: `cargo fmt --check`, CI's commit-message rules and the app's own `.githooks/pre-push.d/*` before every push |
-| `templates/rust-toolchain.toml`, `templates/owt-audit.toml`, `templates/lints.toml` | the toolchain pin (owt-stack's own), the advisories owt-stack's crates bring (owt-stack's `.cargo/audit.toml`, vendored as `.cargo/owt-audit.toml`), and the lint table every app's `Cargo.toml` carries |
+| `templates/rust-toolchain.toml`, `templates/owt-audit.toml`, `templates/lints.toml`, `templates/crypto-profile.toml` | the toolchain pin (owt-stack's own), the advisories owt-stack's crates bring (owt-stack's `.cargo/audit.toml`, vendored as `.cargo/owt-audit.toml`), the lint table every app's `Cargo.toml` carries, and the optimised cryptography crates of its dev profile |
 | `templates/workflows/` | the app's workflow callers (`ci`, `pr`, `rc`, `rc-nightly`, `release`, `image`, `requeue-rc`, `housekeeping`): verbatim but for lines ending in `# owt:app` and the owt-stack pin |
 | `templates/CLAUDE.md` | the skeleton of an app's `CLAUDE.md`: one heading set for every repository's orientation for agents |
 | `scripts/template-drift.sh` | the drift check `rust-ci.yml` runs (`template-drift`): an app's vendored scaffolding, lint table and shared dependency majors against the owt-stack commit its `Cargo.lock` pins |
@@ -5766,6 +5766,7 @@ release the app pins, verbatim, and checked: `rust-ci.yml`'s `template-drift` st
 | `githooks/pre-push` | `.githooks/pre-push` | byte for byte |
 | `rust-toolchain.toml` | `rust-toolchain.toml` | byte for byte (owt-stack's channel) |
 | `owt-audit.toml` | `.cargo/owt-audit.toml` | byte for byte |
+| `crypto-profile.toml` | the root `Cargo.toml`'s `[profile.dev.package.*]` | each section whose package is in the app's `Cargo.lock`, with `opt-level = 3` (a package the lockfile lacks is left out) |
 | `workflows/<name>.yml` | `.github/workflows/<name>.yml` (or `.yaml`) | but for lines ending in `# owt:app`, and every owt-stack `uses:` (in any `*.yml` or `*.yaml` workflow) pinned at the `Cargo.lock` commit; `ci.yml` required, the others when present |
 | `lints.toml` | `Cargo.toml`'s `[lints.*]` or `[workspace.lints.*]` | every line present with its value; the app may add single-lint allows of its own, never a group-level one (`all`, `pedantic`, `correctness`, `suspicious`, `style`, `complexity`, `perf`, `cargo`, `nursery`, `restriction`, rust's `warnings`), in any `Cargo.toml`; with `[workspace.lints.*]`, every member crate (and a root package) carries `[lints] workspace = true` |
 | `justfile`, `CLAUDE.md`, `dependabot.yml` | `justfile`, `CLAUDE.md`, `.github/dependabot.yml` | starting points, not checked |
@@ -5861,10 +5862,11 @@ worktrees of two repositories get two databases, within 63 characters) on a shar
 worktrees never migrate one another's schema. It works when the branch adds a query
 that `.sqlx/` does not hold yet: when `migrate_command` fails (an app on owt-accounts'
 ledger builds its binary to migrate, offline), it builds the binary at the merge base
-with origin/main in a temporary worktree (the source checkout only, removed
-afterwards) with a target directory of its own, `DEV_DB_TARGET` (default
-`target/dev-db-base`), so the branch's build is left alone; it stays warm across runs,
-`cargo clean` removes it, and a cold build needs several GB of disk. That build runs
+with origin/main in a detached worktree at `tree/` inside a target directory of its
+own, `DEV_DB_TARGET` (default `target/dev-db-base`), so the branch's build is left
+alone. The path is fixed, so the app's own crates stay compiled as well as the
+dependencies: a later run only moves the worktree to the new merge base and rebuilds
+what changed. It stays warm across runs, `cargo clean` removes it, and a cold build needs several GB of disk. That build runs
 the libraries' migrations and main's, and then the branch's own are applied with
 `sqlx migrate run`. A removed worktree's database stays on the server: drop it with
 `dropdb`.
@@ -5881,21 +5883,10 @@ slower than a release one, and a suite that signs users in or seals a cookie spe
 most of its time there. This repository's root `Cargo.toml` builds the cryptography
 dependencies at `opt-level = 3` in the dev profile (which `cargo test` inherits), and
 the workspace's own crates stay unoptimised, so recompiling after an edit stays quick.
-An app adds the same to its root `Cargo.toml`, for the crates its `Cargo.lock` has
-(cargo warns about an override for a package that is absent; `cargo tree -i <crate>`
-shows whether one is):
-
-```toml
-[profile.dev.package.argon2]
-opt-level = 3
-[profile.dev.package.sha2]
-opt-level = 3
-# likewise: blake2, password-hash, aes, aes-gcm, aead, ghash, polyval, universal-hash,
-# sha1, md-5, hmac, hkdf, chacha20, ctr, cipher, inout, digest, block-buffer,
-# crypto-common, cpufeatures, subtle, base64ct, curve25519-dalek, ed25519-dalek, rsa,
-# num-bigint-dig, crypto-bigint, pbkdf2, p256, p384, elliptic-curve, primeorder, ecdsa,
-# ff, group, fiat-crypto
-```
+An app copies `templates/crypto-profile.toml`'s sections into its root `Cargo.toml`
+for the crates its `Cargo.lock` has (cargo warns about an override for a package that is
+absent; `cargo tree -i <crate>` shows whether one is), and the template drift check
+refuses a missing or changed section for a locked package.
 
 It changes nothing about the lockfile, `cargo audit` or sccache (the optimised
 artifacts are cached under their own key). Put `opt-level` on these packages only, never

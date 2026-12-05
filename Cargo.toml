@@ -105,11 +105,9 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = "line-tables-only"
 
-# Cryptography dominates a debug test run: argon2 hashing, AES-GCM sealing and SHA-2
-# digesting run 20-50x slower unoptimised. These dependencies are built optimised in the
-# dev profile (which `cargo test` inherits); the workspace's own crates stay at
-# opt-level 0, so a change to them still rebuilds quickly. Each name must be in Cargo.lock:
-# an override for an absent package warns.
+# Cryptography dominates a debug test run; templates/crypto-profile.toml says why and
+# is the copy every app vendors (scripts/template-drift-test.sh checks these sections
+# against it).
 [profile.dev.package.argon2]
 opt-level = 3
 [profile.dev.package.blake2]

@@ -149,6 +149,22 @@ printf 'exclude = ["fuzz", "tests/sample"]\n' >>"$work/app/Cargo.toml"
 mkdir -p "$work/app/fuzz"; printf '[package]\nname = "f"\n' >"$work/app/fuzz/Cargo.toml"
 expect pass "a crate the workspace excludes left alone"
 
+# The crypto profile: required for the packages the lockfile has, and only those.
+fresh
+printf '[[package]]\nname = "argon2"\n\n[[package]]\nname = "sha2"\n' >"$work/app/Cargo.lock"
+expect refuse "the crypto profile missing for locked packages"
+printf '\n[profile.dev.package.argon2]\nopt-level = 3\n[profile.dev.package.sha2]\nopt-level = 3\n' >>"$work/app/Cargo.toml"
+expect pass "the crypto profile for the locked packages (the rest left out)"
+edit "$work/app/Cargo.toml" 's/^opt-level = 3/opt-level = 1/'
+expect refuse "a crypto profile at another opt-level"
+if diff <(sed -n '/^\[profile\.dev\.package\.argon2\]/,$p' "$here/Cargo.toml") \
+    <(sed -n '/^\[profile\.dev\.package\.argon2\]/,$p' "$here/templates/crypto-profile.toml") >/dev/null; then
+    echo "ok   owt-stack's own crypto profile is the template's"
+else
+    echo "FAIL owt-stack's own Cargo.toml differs from templates/crypto-profile.toml"
+    fails=$((fails + 1))
+fi
+
 # A bare `just` in an app lists the recipes: owt.just's `default`, not the first recipe
 # of the importing justfile.
 fresh; cp "$here/templates/justfile" "$work/app/justfile"; printf 'deploy:\n    echo deployed\n' >>"$work/app/justfile"
