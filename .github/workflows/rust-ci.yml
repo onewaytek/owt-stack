@@ -118,6 +118,12 @@ on:
         description: npm script that builds the stylesheet; empty to skip the job.
         type: string
         default: css:build
+      css-for-tests:
+        description: >-
+          Build the stylesheet (css-script) in the rust job before the checks, for tests
+          that read it, such as owt_test::css::assert_template_classes_defined.
+        type: boolean
+        default: false
       test-args:
         description: Extra arguments for cargo test.
         type: string
@@ -653,6 +659,22 @@ jobs:
           done
           echo "services ${addrs[*]} did not accept connections within 60s" >&2
           exit 1
+      # For tests that read the built stylesheet: the `css` job runs apart from this one
+      # and leaves nothing behind for it, so the job builds its own copy.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ inputs.css-for-tests && inputs.css-script != '' }}
+        with:
+          node-version: ${{ inputs.node-version-file == '' && '22' || '' }}
+          node-version-file: ${{ inputs.node-version-file }}
+          cache: npm
+      - name: Build the stylesheet for the tests
+        if: ${{ inputs.css-for-tests && inputs.css-script != '' }}
+        env:
+          CSS_SCRIPT: ${{ inputs.css-script }}
+        shell: bash
+        run: |
+          npm ci
+          npm run "$CSS_SCRIPT"
       # The checkout's rust-toolchain.toml channel when it has one (rustup would switch
       # to it at the first cargo anyway), so the gate's clippy is the developer's; stable
       # for a checkout without the file.

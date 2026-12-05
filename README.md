@@ -5321,7 +5321,11 @@ class no selector defines. Classes inside `{% if %}` count; one built around an
 expression (`owt-alert-{{ level }}`) is skipped. The allowlist names script and test
 hooks that nothing styles on purpose, exactly or as a prefix ending in `*`. A missing
 stylesheet fails rather than passes, so the test runs where the stylesheet is built
-(`just css` first); `undefined_classes` returns the list instead of failing.
+(`just css` first); `undefined_classes` returns the list instead of failing. In CI the
+`css` job builds the stylesheet apart from the job that runs the tests, so an app that
+calls this check sets `css-for-tests: true` on `rust-ci.yml`: the test job then runs
+`npm ci` and the `css-script` before the checks (off by default; ignored when
+`css-script` is empty).
 
 ```rust
 # fn main() {
@@ -6019,6 +6023,7 @@ jobs:
       postgres-major: "18"   # the major the CNPG cluster runs
       redis: true
       css-script: css:build  # empty to skip the stylesheet job
+      css-for-tests: true    # also build it in the test job, for owt_test::css
       extra-env: |           # test-only values, never real secrets
         SESSION_SECRET=...
     secrets:                 # the one secret it declares, never `inherit`
