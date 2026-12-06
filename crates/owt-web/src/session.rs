@@ -37,7 +37,7 @@
 
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, Once};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use axum::extract::{FromRequestParts, Request, State};
 use axum::http::request::Parts;
@@ -45,6 +45,7 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use axum::middleware::Next;
 use axum::response::Response;
 use cookie::{Cookie, Key, SameSite};
+use owt_time::{Clock, SystemClock};
 use rand::RngExt;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -232,6 +233,8 @@ struct Config {
     /// Logs the idle timeout and absolute lifetime once, on the first request through [`Sessions::layer`].
     idle_logged: Arc<Once>,
     secure: bool,
+    /// The source of "now" for expiry, idle and lifetime checks.
+    clock: Arc<dyn Clock>,
 }
 
 /// What set a [`Sessions`]'s idle timeout or absolute lifetime, for the lines logged at
@@ -397,10 +400,9 @@ fn seen_name(cookie: &str) -> String {
     format!("{cookie}-seen")
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+/// `clock`'s instant in Unix seconds, the unit the cookies carry.
+fn unix_now(clock: &dyn Clock) -> u64 {
+    u64::try_from(clock.now().unix_timestamp()).unwrap_or(0)
 }
 
 impl<T: SessionData> Sessions<T> {
@@ -448,6 +450,7 @@ impl<T: SessionData> Sessions<T> {
                 absolute_source: Source::Default,
                 idle_logged: Arc::new(Once::new()),
                 secure,
+                clock: Arc::new(SystemClock),
             }),
             validator: None,
         }
@@ -683,7 +686,21 @@ impl<T: SessionData> Sessions<T> {
 
     /// Whether a session last active at `seen` is past the idle timeout.
     fn idle_lapsed(&self, seen: u64) -> bool {
-        now().saturating_sub(seen) >= self.inner.idle.as_secs()
+        self.now().saturating_sub(seen) >= self.inner.idle.as_secs()
+    }
+
+    /// Read "now" from `clock` instead of the system's: what a test passes to drive
+    /// idle timeouts, lifetimes and expiry without waiting (`owt_test::clock::ManualClock`,
+    /// whose clones share one instant). [`Session::idle_remaining`] counts on it too.
+    #[must_use]
+    pub fn with_clock(mut self, clock: impl Clock + 'static) -> Self {
+        Arc::make_mut(&mut self.inner).clock = Arc::new(clock);
+        self
+    }
+
+    /// The clock's instant in Unix seconds.
+    fn now(&self) -> u64 {
+        unix_now(&*self.inner.clock)
     }
 
     /// Also open sessions sealed with `key`, the secret before a rotation. Drop it
@@ -756,7 +773,7 @@ impl<T: SessionData> Sessions<T> {
     /// The cookie value for a session with `id` and `data`, beginning now and
     /// expiring `max_age` from now: what a seeder hands a load generator.
     pub fn seal(&self, id: &str, data: &T) -> String {
-        let now = now();
+        let now = self.now();
         self.seal_begun(id, now, now, data)
     }
 
@@ -765,7 +782,7 @@ impl<T: SessionData> Sessions<T> {
     fn seal_begun(&self, id: &str, issued: u64, seen: u64, data: &T) -> String {
         let sealed = Sealed {
             id: id.to_owned(),
-            expires: (now() + self.inner.max_age.as_secs())
+            expires: (self.now() + self.inner.max_age.as_secs())
                 .min(issued.saturating_add(self.inner.absolute.as_secs())),
             issued,
             seen: Some(seen),
@@ -802,7 +819,7 @@ impl<T: SessionData> Sessions<T> {
             .chain(&self.inner.old_keys)
             .find_map(|key| jar.private(key).get(name))?;
         let sealed: Sealed<T> = serde_json::from_str(opened.value()).ok()?;
-        let now = now();
+        let now = self.now();
         let alive = sealed.expires > now
             && sealed.issued.saturating_add(self.inner.absolute.as_secs()) > now;
         if !alive {
@@ -860,7 +877,7 @@ impl<T: SessionData> Sessions<T> {
                 .filter(|c| c.name() == seen_name)
                 .find_map(|c| self.unseal_seen(&seen_name, c.value(), &presented.id))
             {
-                seen = seen.max(later.min(now()));
+                seen = seen.max(later.min(self.now()));
             }
             if self.idle_lapsed(seen) {
                 return Some(Opened::Idle);
@@ -917,6 +934,7 @@ impl<T: SessionData> Sessions<T> {
             let mut inner = session.inner();
             inner.idle = Some(this.inner.idle);
             inner.absolute = Some(this.inner.absolute);
+            inner.clock = Arc::clone(&this.inner.clock);
         }
         let (mut refused, mut unchecked, mut legacy) = (false, false, false);
         let passive = req
@@ -952,7 +970,7 @@ impl<T: SessionData> Sessions<T> {
         req.extensions_mut().insert(session.clone());
         let mut response = next.run(req).await;
         let failed = response.status().is_server_error();
-        let now = now();
+        let now = this.now();
         let changed = {
             let inner = session.inner();
             // A handler that saw no session because it could not be checked must not
@@ -1117,6 +1135,8 @@ struct Inner<T> {
     idle: Option<Duration>,
     /// The absolute lifetime in force.
     absolute: Option<Duration>,
+    /// The sessions' clock, for [`Session::idle_remaining`].
+    clock: Arc<dyn Clock>,
     /// The request presented a session that had passed its idle timeout.
     idle_expired: bool,
     /// The handler marked this request as not the person's activity.
@@ -1139,6 +1159,7 @@ impl<T: Default> Default for Inner<T> {
             seen: None,
             idle: None,
             absolute: None,
+            clock: Arc::new(SystemClock),
             idle_expired: false,
             passive: false,
             data: T::default(),
@@ -1240,7 +1261,8 @@ impl<T: Default + Clone> Session<T> {
     pub fn idle_remaining(&self) -> Option<Duration> {
         let inner = self.inner();
         let (idle, seen) = (inner.idle?, inner.seen?);
-        Some(idle.saturating_sub(Duration::from_secs(now().saturating_sub(seen))))
+        let now = unix_now(&*inner.clock);
+        Some(idle.saturating_sub(Duration::from_secs(now.saturating_sub(seen))))
     }
 
     /// Mark this request as not the person's activity: it does not extend the idle
@@ -1648,6 +1670,10 @@ mod tests {
 
     use super::*;
 
+    fn now() -> u64 {
+        unix_now(&SystemClock)
+    }
+
     #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
     struct Data {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1950,6 +1976,50 @@ mod tests {
             "__Host-sid={}",
             s.seal_begun("abc", now - 3600, now - ago, &Data { user: Some(1) })
         )
+    }
+
+    /// A clock a test moves; clones share one instant.
+    #[derive(Debug, Clone)]
+    struct FakeClock(Arc<Mutex<time::OffsetDateTime>>);
+
+    impl FakeClock {
+        fn advance(&self, by: Duration) {
+            *self.0.lock().unwrap() += by;
+        }
+    }
+
+    impl Clock for FakeClock {
+        fn now(&self) -> time::OffsetDateTime {
+            *self.0.lock().unwrap()
+        }
+    }
+
+    /// Sessions read "now" from the injected clock: idle timeout, time left and the
+    /// cookie's own expiry all move with it, without waiting.
+    #[tokio::test]
+    async fn an_injected_clock_drives_the_idle_timeout_and_expiry() {
+        let clock = FakeClock(Arc::new(Mutex::new(
+            time::OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap(),
+        )));
+        let s = idle_sessions().with_clock(clock.clone());
+        let sealed = s.seal("abc", &Data { user: Some(1) });
+        let cookie = format!("__Host-sid={sealed}");
+        clock.advance(Duration::from_mins(5));
+        let res = get_with(idle_app(&s), "/poll", Some(&cookie)).await;
+        assert_eq!(text(res).await, "Some(10)");
+        clock.advance(Duration::from_mins(9));
+        assert!(s.unseal(&sealed).is_some(), "14 minutes idle stands");
+        clock.advance(Duration::from_mins(1));
+        assert!(s.unseal(&sealed).is_none(), "15 minutes idle ends it");
+        let res = get_with(idle_app(&s), "/expired", Some(&cookie)).await;
+        assert_eq!(text(res).await, "true");
+        // Past max_age, a session that never idled is gone as well.
+        let long = sessions().with_clock(clock.clone());
+        let sealed = long.seal("abc", &Data::default());
+        clock.advance(Duration::from_mins(59));
+        assert!(long.unseal(&sealed).is_some());
+        clock.advance(Duration::from_mins(1));
+        assert!(long.unseal(&sealed).is_none(), "an hour is max_age");
     }
 
     #[tokio::test]

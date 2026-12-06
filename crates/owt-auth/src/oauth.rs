@@ -31,6 +31,7 @@ use std::borrow::Cow;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use owt_time::{Clock, SystemClock};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -485,6 +486,54 @@ impl std::fmt::Debug for Client {
     }
 }
 
+/// A [`Client`] that reads "now" from a clock: [`Client::with_clock`]. Its methods
+/// are the client's, checking an ID token's expiry against the clock's instant.
+#[derive(Debug, Clone, Copy)]
+pub struct ClockedClient<'a> {
+    client: &'a Client,
+    clock: &'a dyn Clock,
+}
+
+impl ClockedClient<'_> {
+    /// [`Client::complete`], on this clock.
+    pub async fn complete(
+        &self,
+        http: &reqwest::Client,
+        pending: &Pending,
+        state: &str,
+        code: &str,
+    ) -> Result<Identity, Error> {
+        self.complete_with_tokens(http, pending, state, code)
+            .await
+            .map(|(who, _)| who)
+    }
+
+    /// [`Client::complete_with_tokens`], on this clock.
+    pub async fn complete_with_tokens(
+        &self,
+        http: &reqwest::Client,
+        pending: &Pending,
+        state: &str,
+        code: &str,
+    ) -> Result<(Identity, Tokens), Error> {
+        self.client
+            .exchange(self.clock, http, pending, state, code)
+            .await
+    }
+
+    /// [`Client::refresh`], on this clock.
+    pub async fn refresh(
+        &self,
+        http: &reqwest::Client,
+        refresh_token: &str,
+        subject: &str,
+    ) -> Result<Tokens, Error> {
+        self.client
+            .refresh_on(self.clock, http, refresh_token, subject)
+            .await
+    }
+}
+
 /// An HTTP client for talking to providers: ten seconds for a whole exchange, five to
 /// connect, and no redirects followed (a token endpoint that redirects would be sent
 /// the client secret again, wherever it pointed).
@@ -620,6 +669,28 @@ impl Client {
         state: &str,
         code: &str,
     ) -> Result<(Identity, Tokens), Error> {
+        self.exchange(&SystemClock, http, pending, state, code)
+            .await
+    }
+
+    /// This client reading "now" from `clock` for its ID-token expiry check: what a
+    /// test passes to drive that check, and what an app passes to keep one clock.
+    #[must_use]
+    pub fn with_clock<'a>(&'a self, clock: &'a dyn Clock) -> ClockedClient<'a> {
+        ClockedClient {
+            client: self,
+            clock,
+        }
+    }
+
+    async fn exchange(
+        &self,
+        clock: &dyn Clock,
+        http: &reqwest::Client,
+        pending: &Pending,
+        state: &str,
+        code: &str,
+    ) -> Result<(Identity, Tokens), Error> {
         if pending.provider != self.provider.id {
             return Err(Error::Provider);
         }
@@ -639,6 +710,7 @@ impl Client {
         let id_token = match &self.provider.issuer {
             Some(issuer) => Some(
                 self.id_token_claims(
+                    clock,
                     issuer,
                     tokens
                         .id_token
@@ -683,6 +755,17 @@ impl Client {
         refresh_token: &str,
         subject: &str,
     ) -> Result<Tokens, Error> {
+        self.refresh_on(&SystemClock, http, refresh_token, subject)
+            .await
+    }
+
+    async fn refresh_on(
+        &self,
+        clock: &dyn Clock,
+        http: &reqwest::Client,
+        refresh_token: &str,
+        subject: &str,
+    ) -> Result<Tokens, Error> {
         self.checked_provider()?;
         let tokens = self
             .token_request(
@@ -694,7 +777,7 @@ impl Client {
             )
             .await?;
         if let (Some(issuer), Some(raw)) = (&self.provider.issuer, tokens.id_token.as_deref()) {
-            let claims = self.id_token_claims(issuer, raw)?;
+            let claims = self.id_token_claims(clock, issuer, raw)?;
             if claims["sub"].as_str() != Some(subject) {
                 return Err(Error::IdToken("its sub is not the signed-in person's"));
             }
@@ -777,7 +860,7 @@ impl Client {
     /// `aud` names this client, and it has not expired. The token came straight from
     /// the token endpoint over TLS (no redirects followed), which OIDC Core 3.1.3.7
     /// accepts in place of checking its signature.
-    fn id_token_claims(&self, issuer: &str, raw: &str) -> Result<Value, Error> {
+    fn id_token_claims(&self, clock: &dyn Clock, issuer: &str, raw: &str) -> Result<Value, Error> {
         let mut parts = raw.split('.');
         let (Some(_), Some(payload), Some(_), None) =
             (parts.next(), parts.next(), parts.next(), parts.next())
@@ -814,9 +897,7 @@ impl Client {
             }
             _ => {}
         }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
+        let now = u64::try_from(clock.now().unix_timestamp()).unwrap_or(0);
         // A minute's leeway for clock skew.
         if claims["exp"]
             .as_u64()
@@ -1372,6 +1453,55 @@ mod tests {
         *answer.lock().unwrap() =
             serde_json::json!({"access_token": "a", "id_token": jwt(&id_token("43"))});
         assert!(preset.refresh(&http, "rt", "42").await.is_ok());
+    }
+
+    /// A clock standing at one instant.
+    #[derive(Debug)]
+    struct At(time::OffsetDateTime);
+
+    impl Clock for At {
+        fn now(&self) -> time::OffsetDateTime {
+            self.0
+        }
+    }
+
+    /// An ID token's expiry is checked against the injected clock, with the minute's
+    /// leeway: a token good for five minutes stands at six and is refused at seven.
+    #[tokio::test]
+    async fn an_injected_clock_decides_whether_an_id_token_has_expired() {
+        let issued = 1_800_000_000_i64;
+        let mut claims = id_token("42");
+        claims["exp"] = (issued + 300).into();
+        let answer = serde_json::json!({"access_token": "a", "id_token": jwt(&claims)});
+        let base = serve(axum::Router::new().route(
+            "/token",
+            post(move || {
+                let a = answer.clone();
+                async move { Json(a) }
+            }),
+        ))
+        .await;
+        let (c, http) = (sso(&base), http_client().unwrap());
+        let at = |secs: i64| At(time::OffsetDateTime::from_unix_timestamp(issued + secs).unwrap());
+        assert!(
+            c.with_clock(&at(0))
+                .refresh(&http, "rt", "42")
+                .await
+                .is_ok()
+        );
+        assert!(
+            c.with_clock(&at(360))
+                .refresh(&http, "rt", "42")
+                .await
+                .is_ok()
+        );
+        let late = c.with_clock(&at(361)).refresh(&http, "rt", "42").await;
+        assert!(
+            matches!(late, Err(Error::IdToken("it has expired"))),
+            "{late:?}"
+        );
+        // On the system clock that token is long gone.
+        assert!(c.refresh(&http, "rt", "42").await.is_err());
     }
 
     #[tokio::test]

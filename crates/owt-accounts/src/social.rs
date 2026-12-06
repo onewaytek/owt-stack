@@ -36,6 +36,7 @@ use axum::extract::{Form, Path, Query, State};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use owt_auth::oauth;
+use owt_time::{Clock, SystemClock};
 use owt_web::cache::CachePolicy;
 use owt_web::csrf::CrossOrigin;
 use owt_web::flash::{Flash, Level};
@@ -566,6 +567,7 @@ struct Inner {
     on_arrival: Option<Hook<Arrived>>,
     on_connect: Option<Hook<Connected>>,
     views: Drawn,
+    clock: Arc<dyn Clock>,
 }
 
 impl fmt::Debug for SocialSignIn {
@@ -600,6 +602,7 @@ impl SocialSignIn {
             on_arrival: None,
             on_connect: None,
             views: Drawn(Arc::new(Tailwind)),
+            clock: Arc::new(SystemClock),
         }))
     }
 
@@ -645,6 +648,21 @@ impl SocialSignIn {
     #[must_use]
     pub fn connect_within(self, window: Duration) -> Self {
         self.edit(|i| i.connect_within = window)
+    }
+
+    /// Read "now" from `clock` instead of the system's: for the pending sign-in's
+    /// window, [`connect_within`](Self::connect_within) and the ID token's expiry.
+    /// Give it the clock the app's `Sessions` has, so a session's start and these
+    /// windows are measured alike; a test moves a `ManualClock` to drive them.
+    #[must_use]
+    pub fn with_clock(self, clock: impl Clock + 'static) -> Self {
+        let clock: Arc<dyn Clock> = Arc::new(clock);
+        self.edit(|i| i.clock = clock)
+    }
+
+    /// The clock's instant in Unix seconds, the unit sessions record.
+    fn now(&self) -> u64 {
+        u64::try_from(self.0.clock.now().unix_timestamp()).unwrap_or(0)
     }
 
     /// Run the app's own code for each sign-in with a provider, after the account is
@@ -1131,7 +1149,7 @@ async fn start<T: Social + SessionData>(
         let Some(me) = me else {
             return Ok(landing(&this.0.sign_in_page, "sign-in-first"));
         };
-        if !signed_in_within(&session, this.0.connect_within) {
+        if !signed_in_within(&session, this.0.connect_within, this.now()) {
             return Ok(landing(&this.0.sign_in_page, "sign-in-again"));
         }
         Some(me.id)
@@ -1150,24 +1168,18 @@ async fn start<T: Social + SessionData>(
             pending,
             next,
             connect,
-            at: now(),
+            at: this.now(),
             session: session_id,
         }));
     });
     Ok((CachePolicy::no_store(), Redirect::to(&url)).into_response())
 }
 
-fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
-/// The session began (signed in: signing in starts a new one) within `window`.
-fn signed_in_within<T: SessionData>(session: &Session<T>, window: Duration) -> bool {
+/// The session began (signed in: signing in starts a new one) within `window` of `now`.
+fn signed_in_within<T: SessionData>(session: &Session<T>, window: Duration, now: u64) -> bool {
     session
         .issued()
-        .is_some_and(|issued| now().saturating_sub(issued) <= window.as_secs())
+        .is_some_and(|issued| now.saturating_sub(issued) <= window.as_secs())
 }
 
 #[derive(Deserialize)]
@@ -1223,9 +1235,10 @@ async fn callback<T: Social + SessionData>(
     // Lapsed, or begun in another session (before a sign-in or sign-out on this
     // browser): a sign-in nobody here is waiting for.
     let current = session.id().unwrap_or_default();
+    let now = this.now();
     let Some(started) = started.filter(|s| {
-        now().saturating_sub(s.at) <= PENDING_FOR.as_secs()
-            && s.at <= now().saturating_add(60)
+        now.saturating_sub(s.at) <= PENDING_FOR.as_secs()
+            && s.at <= now.saturating_add(60)
             && !s.session.is_empty()
             && s.session == current
     }) else {
@@ -1243,6 +1256,7 @@ async fn callback<T: Social + SessionData>(
         return Ok(landing(back, "failed"));
     };
     let (identity, tokens) = match client
+        .with_clock(&*inner.clock)
         .complete_with_tokens(&inner.http, &started.pending, &state, &code)
         .await
     {
@@ -1264,7 +1278,7 @@ async fn callback<T: Social + SessionData>(
         // Recent at the end too, not only at the start: the sign-in that allowed it
         // must not have aged out while the provider was visited (or a copy of the
         // cookie waited).
-        if !signed_in_within(&session, inner.connect_within) {
+        if !signed_in_within(&session, inner.connect_within, this.now()) {
             return Ok(landing(&inner.sign_in_page, "sign-in-again"));
         }
         return Ok(connect(inner, me, client, &identity, tokens).await);

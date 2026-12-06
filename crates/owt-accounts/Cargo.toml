@@ -35,6 +35,7 @@ clap = { workspace = true, optional = true }
 owt-auth.workspace = true
 owt-web.workspace = true
 owt-runtime = { workspace = true, default-features = false }
+owt-time.workspace = true
 pulldown-cmark.workspace = true
 qrcode.workspace = true
 rand.workspace = true
