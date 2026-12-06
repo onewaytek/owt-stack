@@ -3,7 +3,7 @@
 # See README "Working on owt-stack".
 [package]
 name = "owt-fuzz"
-version = "0.16.5"
+version = "0.17.0"
 publish = false
 edition = "2024"
 
