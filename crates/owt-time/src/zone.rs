@@ -12,8 +12,9 @@ use crate::convert;
 static DB: LazyLock<TimeZoneDatabase> = LazyLock::new(TimeZoneDatabase::bundled);
 
 /// Legacy names of a place, lower-case, and the place's current name: every name in
-/// the alias-only areas (`US/`, `Canada/`, `Mexico/`, `Brazil/`, `Chile/`), and
-/// locations renamed or respelled. Links that merge
+/// the alias-only areas (`US/`, `Canada/`, `Mexico/`, `Brazil/`, `Chile/`), the
+/// Australian state and territory names (`Australia/NSW`), and locations renamed or
+/// respelled. Links that merge
 /// distinct places are not here.
 const ALIASES: &[(&str, &str)] = &[
     ("brazil/acre", "America/Rio_Branco"),
@@ -45,6 +46,16 @@ const ALIASES: &[(&str, &str)] = &[
     ("us/mountain", "America/Denver"),
     ("us/pacific", "America/Los_Angeles"),
     ("us/samoa", "Pacific/Pago_Pago"),
+    ("australia/act", "Australia/Sydney"),
+    ("australia/lhi", "Australia/Lord_Howe"),
+    ("australia/nsw", "Australia/Sydney"),
+    ("australia/north", "Australia/Darwin"),
+    ("australia/queensland", "Australia/Brisbane"),
+    ("australia/south", "Australia/Adelaide"),
+    ("australia/tasmania", "Australia/Hobart"),
+    ("australia/victoria", "Australia/Melbourne"),
+    ("australia/west", "Australia/Perth"),
+    ("australia/yancowinna", "Australia/Broken_Hill"),
     ("america/atka", "America/Adak"),
     ("america/buenos_aires", "America/Argentina/Buenos_Aires"),
     ("america/catamarca", "America/Argentina/Catamarca"),
@@ -85,7 +96,8 @@ const ALIASES: &[(&str, &str)] = &[
 ///
 /// `UTC`, `Etc/UTC` and `Etc/Universal` all parse to `UTC`. Legacy names for the
 /// same place parse to the current one: the `US/`, `Canada/`, `Mexico/`, `Brazil/`
-/// and `Chile/` aliases (`US/Central` becomes `America/Chicago`) and renamed
+/// and `Chile/` aliases (`US/Central` becomes `America/Chicago`), the Australian
+/// state names (`Australia/NSW` becomes `Australia/Sydney`) and renamed
 /// locations (`Asia/Calcutta` becomes `Asia/Kolkata`, `America/Indianapolis`
 /// becomes `America/Indiana/Indianapolis`). Other links keep their spelling, because
 /// the database also links distinct places that share rules today
@@ -411,6 +423,10 @@ mod tests {
             Zone::parse("America/Chicago").unwrap()
         );
         assert_eq!(Zone::parse("asia/calcutta").unwrap().name(), "Asia/Kolkata");
+        assert_eq!(
+            Zone::parse("Australia/ACT").unwrap().name(),
+            "Australia/Sydney"
+        );
         // A link between distinct places keeps its spelling.
         assert_eq!(
             Zone::parse("Europe/Amsterdam").unwrap().name(),
