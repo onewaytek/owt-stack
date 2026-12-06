@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.17.2](https://github.com/onewaytek/owt-stack/compare/v0.17.1...v0.17.2) (2026-12-06)
+
+
+### Features
+
+* injectable owt_time::Clock for sessions, social sign-in and OAuth ([#438](https://github.com/onewaytek/owt-stack/issues/438)) ([f386b78](https://github.com/onewaytek/owt-stack/commit/f386b78926fcb7e2d858eb1ce49212f0e3b4e2ce))
+* time follow-ups: link CHECK in hours, minute mask, date! in time-lint ([#437](https://github.com/onewaytek/owt-stack/issues/437)) ([ffbfc64](https://github.com/onewaytek/owt-stack/commit/ffbfc6460679df74f8bd682dc34f5b035045a6e7))
+
+
+### Bug Fixes
+
+* retry owt-test schema drops under load and shrink owt-stack's time-lint baseline ([#435](https://github.com/onewaytek/owt-stack/issues/435)) ([5213c4f](https://github.com/onewaytek/owt-stack/commit/5213c4f82fb9aef2f8be2d76be4c3c8ba9bd2bd2))
+
 ## [0.17.1](https://github.com/onewaytek/owt-stack/compare/v0.17.0...v0.17.1) (2026-12-06)
 
 
