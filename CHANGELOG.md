@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.17.0](https://github.com/onewaytek/owt-stack/compare/v0.16.5...v0.17.0) (2026-12-06)
+
+
+### ⚠ BREAKING CHANGES
+
+* **runtime:** owt_runtime::jobs::Every is Clone, not Copy (a daily schedule holds its Zone); a schedule used twice is cloned. Pooled sessions are UTC.
+* **templates:** the drift check requires scripts/time-lint (from templates/time-lint) and templates/clippy.toml's disallowed-methods in the app's clippy.toml, and `just check` runs time-lint: run `just time-lint --update` once and commit .time-lint-baseline, and mark clippy's sites with `#[expect(clippy::disallowed_methods, reason = "time baseline: ...")]` (README "Upgrading from 0.16").
+
+### Features
+
+* **runtime:** jobs on an injectable clock, Every::daily_at, sessions pinned to UTC ([#429](https://github.com/onewaytek/owt-stack/issues/429)) ([09f09ed](https://github.com/onewaytek/owt-stack/commit/09f09ed8b75e545ba3bbbf9b5277e509a96392e6))
+* **runtime:** tolerate a newer release's migrations at start-up ([#427](https://github.com/onewaytek/owt-stack/issues/427)) ([ca35f9d](https://github.com/onewaytek/owt-stack/commit/ca35f9df88a275f60f8f0fced33861bb934e2458))
+* **templates:** time lints on a ratchet, and zoned times in owt_web::text ([#430](https://github.com/onewaytek/owt-stack/issues/430)) ([f6b1b1b](https://github.com/onewaytek/owt-stack/commit/f6b1b1b0a793f0140e912f7fe5019d5239cf7ef2))
+* **templates:** vendor the crypto opt-level profile and keep dev-db's merge-base tree warm ([#424](https://github.com/onewaytek/owt-stack/issues/424)) ([2183fa6](https://github.com/onewaytek/owt-stack/commit/2183fa65ca7f71410cc22b4a36ce4fcc95d76b88))
+* **time:** owt-time crate for zones, today, day bounds, deadlines and calendars ([#428](https://github.com/onewaytek/owt-stack/issues/428)) ([d24ba02](https://github.com/onewaytek/owt-stack/commit/d24ba026f8df685a1f952e3822ac577f24730880))
+
+
+### Bug Fixes
+
+* **owt-web:** mask numbered segments in CSP reports and take an app masker ([#426](https://github.com/onewaytek/owt-stack/issues/426)) ([e5c008b](https://github.com/onewaytek/owt-stack/commit/e5c008b3ae6d5fb172da38843dc579b83314c091))
+
 ## [0.16.5](https://github.com/onewaytek/owt-stack/compare/v0.16.4...v0.16.5) (2026-12-04)
 
 
