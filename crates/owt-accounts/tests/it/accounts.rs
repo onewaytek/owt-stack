@@ -4609,6 +4609,15 @@ async fn a_database_failure_in_the_callback_still_uses_up_the_pending_sign_in() 
     db.drop().await;
 }
 
+/// Start at the provider; the callback URL it would send the browser back to.
+async fn begun(client: &owt_test::Client) -> String {
+    let r = client.post_form("/auth/google/start", &[]).await;
+    format!(
+        "/auth/google/callback?state={}&code=abc",
+        sent_state(r.location().unwrap())
+    )
+}
+
 /// The pending sign-in's window is measured on the clock the app gives
 /// `SocialSignIn::with_clock`: a test moves it past `PENDING_FOR` without waiting.
 #[tokio::test]
@@ -4630,20 +4639,13 @@ async fn an_injected_clock_lapses_a_pending_sign_in() {
         move |social| social.with_clock(moved),
     )
     .await;
-    async fn begin(client: &owt_test::Client) -> String {
-        let r = client.post_form("/auth/google/start", &[]).await;
-        format!(
-            "/auth/google/callback?state={}&code=abc",
-            sent_state(r.location().unwrap())
-        )
-    }
-    let callback = begin(&client).await;
+    let callback = begun(&client).await;
     clock.set(start + PENDING_FOR + Duration::from_secs(1));
     let r = client.get(&callback).await;
     assert_eq!(r.location(), Some("/login?social=expired"));
     // Within the window the same round trip signs in.
     clock.set(start);
-    let callback = begin(&client).await;
+    let callback = begun(&client).await;
     clock.set(start + PENDING_FOR);
     let r = client.get(&callback).await;
     assert_eq!(r.location(), Some("/home"), "{}", r.text());
