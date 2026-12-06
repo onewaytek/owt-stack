@@ -5279,7 +5279,8 @@ The SQL lint and clippy go on a ratchet while an app adopts them, then hard-fail
 findings); a file with more findings than its line fails, and so does one with fewer
 until the line is lowered, so the counts only fall. A clippy site the app has not fixed
 yet takes `#[expect(clippy::disallowed_methods, reason = "time baseline: ...")]`, which
-the lint counts against the same file. An applied migration keeps its line for good; a
+the lint counts against the same file, once, also when rustfmt wraps the attribute over
+several lines (it is read whole, up to 12 lines, and reported at its first). An applied migration keeps its line for good; a
 new file starts at zero. When `--update` finds nothing it removes the file, and from
 then on every finding fails.
 
