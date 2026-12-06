@@ -6,8 +6,10 @@
 #
 # Refuses, listing every problem:
 # - a vendored file that is missing or differs from its template, byte for byte:
-#   owt.just, .githooks/pre-push, rust-toolchain.toml (whose channel must be owt-stack's)
-#   and .cargo/owt-audit.toml;
+#   owt.just, .githooks/pre-push, rust-toolchain.toml (whose channel must be owt-stack's),
+#   .cargo/owt-audit.toml and scripts/time-lint;
+# - a `path = "..."` of templates/clippy.toml's disallowed methods missing from the app's
+#   clippy.toml (or .clippy.toml), which may hold more of its own;
 # - a workflow caller (.github/workflows/<name>.yml, or <name>.yaml, for each
 #   templates/workflows/<name>.yml; ci.yml is required, the others are checked when
 #   present) that differs
@@ -56,7 +58,21 @@ owt.just owt.just
 githooks/pre-push .githooks/pre-push
 rust-toolchain.toml rust-toolchain.toml
 owt-audit.toml .cargo/owt-audit.toml
+time-lint scripts/time-lint
 EOF
+
+# clippy.toml: every disallowed method of the template, by its path.
+clippy=$app/clippy.toml
+[ -f "$clippy" ] || [ ! -f "$app/.clippy.toml" ] || clippy=$app/.clippy.toml
+if [ -f "$t/clippy.toml" ]; then
+    paths() { [ -f "$1" ] || return 0; grep -oE 'path[[:space:]]*=[[:space:]]*"[^"]+"' "$1" | sed -E 's/.*"([^"]+)"/\1/'; }
+    have=$(paths "$clippy")
+    while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        grep -qxF -- "$p" <<<"$have" ||
+            problem "${clippy#"$app"/} lacks templates/clippy.toml's disallowed method '$p' (copy its entry)"
+    done < <(paths "$t/clippy.toml")
+fi
 
 channel() { [ -f "$1" ] || return 0; sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$1" | head -1; }
 want=$(channel "$stack/rust-toolchain.toml")

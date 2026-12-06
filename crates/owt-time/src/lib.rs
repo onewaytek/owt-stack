@@ -29,6 +29,10 @@
 //! The zone rules are jiff's bundled copy of the tz database, compiled into the
 //! binary, so they do not depend on the container image; a test checks that they
 //! agree with Postgres.
+#![expect(
+    clippy::disallowed_methods,
+    reason = "owt-time is where an instant meets a zone: the calls the stack disallows elsewhere are its own"
+)]
 
 pub mod calendar;
 mod convert;
