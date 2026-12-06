@@ -191,6 +191,66 @@ async fn other_types_oversized_bodies_and_bad_json_are_refused() {
     assert!(!buf.text().contains("violation"), "{}", buf.text());
 }
 
+fn legacy_at(document: &str) -> String {
+    format!(
+        r#"{{"csp-report": {{"document-uri": "{document}", "effective-directive": "img-src",
+        "blocked-uri": "https://cdn.test/x.png", "disposition": "enforce"}}}}"#
+    )
+}
+
+#[tokio::test]
+async fn numbered_segments_are_masked_and_an_app_masker_masks_more() {
+    const ROUTE_WORDS: &[&str] = &["clients", "notes"];
+    let buf = Buf::default();
+    let _guard = tracing::subscriber::set_default(subscriber(&buf));
+    let plain = app(Csp::new().report_to("/csp-reports"));
+    let body = legacy_at("https://app.test/clients/42/notes/smith?name=SECRET#SECRET");
+    assert_eq!(
+        post(&plain, "application/csp-report", body.clone()).await,
+        StatusCode::NO_CONTENT
+    );
+    let strict = app(Csp::new()
+        .mask_with(|seg| !ROUTE_WORDS.contains(&seg))
+        .report_to("/csp-reports"));
+    assert_eq!(
+        post(&strict, "application/csp-report", body).await,
+        StatusCode::NO_CONTENT
+    );
+    let log = buf.text();
+    assert!(
+        log.contains("document=/clients/{masked}/notes/smith "),
+        "{log}"
+    );
+    assert!(
+        log.contains("document=/clients/{masked}/notes/{masked} "),
+        "{log}"
+    );
+    assert!(!log.contains("/42") && !log.contains("SECRET"), "{log}");
+}
+
+#[tokio::test]
+async fn a_body_just_under_the_cap_is_accepted_however_much_masking_grows_it() {
+    let buf = Buf::default();
+    let _guard = tracing::subscriber::set_default(subscriber(&buf));
+    let app = app(Csp::new().report_to("/csp-reports"));
+    // One-digit segments: each becomes `{masked}`, eight times its length.
+    let segments = "/7".repeat(BODY_BYTES / 2);
+    let mut body = legacy_at(&format!("https://app.test{segments}"));
+    while body.len() > BODY_BYTES {
+        body = body.replacen("/7", "", 1);
+    }
+    assert!(body.len() > BODY_BYTES - 2, "{}", body.len());
+    assert_eq!(
+        post(&app, "application/csp-report", body).await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        buf.text().contains("document=/{masked}/{masked}"),
+        "{}",
+        buf.text()
+    );
+}
+
 #[tokio::test]
 async fn a_client_over_its_budget_gets_429() {
     let buf = Buf::default();
