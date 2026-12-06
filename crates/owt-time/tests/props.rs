@@ -1,6 +1,8 @@
 //! Properties of day bounds, deadlines and calendars over many zones and dates.
 
-use owt_time::{Calendar, Deadline, DeadlineStatus, Zone, day_bounds, local_date, resolve};
+use owt_time::{
+    Calendar, Deadline, DeadlineStatus, Occurrence, Resolved, Zone, day_bounds, local_date, resolve,
+};
 use proptest::prelude::*;
 use time::{Date, Duration, OffsetDateTime, Weekday};
 
@@ -57,7 +59,17 @@ proptest! {
         // An existing wall time resolves to an instant that shows it: `at` itself, or
         // the other occurrence in a fold.
         prop_assert_eq!(owt_time::local_date_time(resolved.compatible(), &zone), local);
-        prop_assert!(resolved.for_entry().is_some());
+        // Typed, it is accepted unless it happens twice; then `at` is one of the two
+        // choices.
+        if let Resolved::Fold { .. } = resolved {
+            prop_assert!(resolved.for_entry(&zone).is_err());
+            prop_assert!(
+                resolved.choose(Occurrence::Earlier) == Some(at)
+                    || resolved.choose(Occurrence::Later) == Some(at)
+            );
+        } else {
+            prop_assert_eq!(resolved.for_entry(&zone), Ok(at));
+        }
     }
 
     #[test]

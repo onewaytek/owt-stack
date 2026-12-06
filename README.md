@@ -5041,11 +5041,11 @@ Features: `sqlx` (`Zone` as a Postgres `text` value, decoded with validation) an
 
 ```rust
 use owt_time::{Calendar, Clock, Deadline, DeadlineStatus, SystemClock, Zone};
-use owt_time::{day_bounds, resolve, today, Resolved};
+use owt_time::{day_bounds, resolve, today, Occurrence, Resolved};
 use time::macros::{date, datetime};
 
 // A zone is a geographic IANA name or UTC: not `CST`, not `+05:00`. Legacy names
-// of a place parse to its current name.
+// of a place (`US/Central`, `Australia/NSW`) parse to its current name.
 let zone: Zone = "America/Chicago".parse().unwrap();
 assert!("CST".parse::<Zone>().is_err());
 assert_eq!("US/Central".parse::<Zone>().unwrap(), zone);
@@ -5060,10 +5060,18 @@ let day = day_bounds(date!(2027 - 03 - 14), &zone);
 assert_eq!(day.start, datetime!(2027-03-14 06:00 UTC));
 assert_eq!(day.end - day.start, time::Duration::hours(23));
 
-// A typed wall time: a gap (never happens) is refused, a fold takes its first
-// occurrence. `compatible()` is the never-failing policy for computed times.
-assert_eq!(resolve(datetime!(2027-03-14 02:30), &zone).for_entry(), None);
-assert!(matches!(resolve(datetime!(2027-11-07 01:30), &zone), Resolved::Fold { .. }));
+// A typed wall time must happen exactly once: a gap (never happens) and a fold
+// (happens twice) are refused with a message the form can show, and `choose` takes
+// the occurrence the person then picks. `compatible()` is the never-failing policy
+// for computed times.
+assert!(resolve(datetime!(2027-03-14 02:30), &zone).for_entry(&zone).is_err());
+let fold = resolve(datetime!(2027-11-07 01:30), &zone);
+assert!(matches!(fold, Resolved::Fold { .. }));
+assert_eq!(
+    fold.for_entry(&zone).unwrap_err().to_string(),
+    "2027-11-07 01:30 happens twice in America/Chicago: CDT (-05:00) or CST (-06:00)"
+);
+assert_eq!(fold.choose(Occurrence::Later), Some(datetime!(2027-11-07 07:30 UTC)));
 
 // Calendar days from a civil start; due through 23:59 local, overdue from 00:00.
 let deadline = Deadline::after(date!(2027 - 01 - 01), 30);
@@ -5085,7 +5093,7 @@ assert_eq!(calendar.add_business_days(date!(2027 - 07 - 02), 1), date!(2027 - 07
 | `today(clock, &zone)` | the civil date now in `zone` |
 | `local_date(t, &zone)`, `local_date_time(t, &zone)`, `in_zone(t, &zone)` | an instant's civil date, wall time, or the instant at the zone's offset |
 | `day_bounds(d, &zone)`, `range_bounds(from, to_inclusive, &zone)` | half-open `Range<OffsetDateTime>` in UTC |
-| `resolve(wall, &zone)` | `Resolved::Unique`, `Gap { earlier, later }` or `Fold { earlier, later }`; `.unique()`, `.for_entry()` (refuse gaps, first of a fold), `.compatible()` (gap moves forward, first of a fold) |
+| `resolve(wall, &zone)` | `Resolved::Unique`, `Gap { earlier, later }` or `Fold { earlier, later }`; `.unique()`, `.for_entry(&zone)` (refuses gaps and folds with an `EntryError` naming both offsets), `.choose(Occurrence::Earlier \| Later)` (the occurrence a person picked), `.compatible()` (gap moves forward, first of a fold) |
 | `Deadline::after(start, days)`, `.on(due)`, `.extended(days)` | a civil due date; `.status(today)` is `OnTime { days_left }`, `DueToday` or `Overdue { days }`; `.overdue_from(&zone)` is the instant it is missed |
 | `Calendar::weekdays()`, `Calendar::new(weekdays)` | `.with_closures(..)`, `.with_us_federal_holidays(years)`, `.is_business_day(d)`, `.business_days_between(from, to)`, `.add_business_days(d, n)` |
 | `calendar::us_federal_holidays(year)` | the eleven holidays of 5 U.S.C. 6103 with their observed dates |
@@ -5117,9 +5125,10 @@ let _per_owner = format!("SELECT id FROM practices WHERE due_on < {}", sql::toda
 
 Postgres resolves a typed wall time in a fold to its *second* occurrence and a gap
 like `compatible()`, silently: `'2027-11-07 01:30'::timestamp AT TIME ZONE
-'America/Chicago'` is 01:30 CST, where `for_entry()` gives 01:30 CDT, an hour earlier.
-Resolve a time a person enters in Rust with `resolve(..).for_entry()` and bind the
-instant. For day bounds use `sql::day_start`/`sql::day_end` (or bind `day_bounds`),
+'America/Chicago'` is 01:30 CST, where `compatible()` gives 01:30 CDT, an hour
+earlier, and `for_entry(&zone)` asks which. Resolve a time a person enters in Rust with
+`resolve(..).for_entry(&zone)`, show the error on the form when it refuses, and bind
+the instant (after `choose` for a fold). For day bounds use `sql::day_start`/`sql::day_end` (or bind `day_bounds`),
 not a hand-written `d::timestamp AT TIME ZONE z`, which starts a day at the second
 midnight where clocks fall back onto midnight (Atlantic/Azores).
 

@@ -173,7 +173,7 @@ async fn a_zone_column_refuses_what_is_not_a_zone() {
 /// Postgres resolves a nonexistent or repeated wall time silently. This records its
 /// choice beside ours, so the difference is known: for a gap it takes
 /// [`Resolved::Gap`]'s `later` (our `compatible`); for a fold, the second occurrence
-/// (`later`), where `compatible` and `for_entry` take the first. Times a person types
+/// (`later`), where `compatible` takes the first and `for_entry` refuses it. Times a person types
 /// are therefore resolved in Rust, never by `AT TIME ZONE` on the input.
 #[tokio::test]
 async fn postgres_gap_and_fold_choices_are_recorded() {

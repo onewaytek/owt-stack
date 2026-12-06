@@ -79,6 +79,6 @@ pub fn local(date: Date, hour: u8, minute: u8, zone: &Zone) -> OffsetDateTime {
         Time::from_hms(hour, minute, 0).expect("a valid time of day"),
     );
     owt_time::resolve(wall, zone)
-        .for_entry()
+        .choose(owt_time::Occurrence::Earlier)
         .unwrap_or_else(|| panic!("{wall} does not exist in {zone}"))
 }

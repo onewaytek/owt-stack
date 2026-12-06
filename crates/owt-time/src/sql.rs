@@ -13,10 +13,10 @@
 //!
 //! Never resolve a wall time a person typed with `'…'::timestamp AT TIME ZONE z`:
 //! where the time happens twice (the repeated hour when clocks fall back), Postgres
-//! takes the **second** occurrence, while [`crate::Resolved::for_entry`] and
-//! [`crate::Resolved::compatible`] take the first, so the same input would name
-//! instants an hour apart in SQL and in Rust. Where the time never happens, both
-//! move it forward. Resolve input in Rust with [`crate::resolve`] and bind the
+//! silently takes the **second** occurrence, while [`crate::Resolved::compatible`]
+//! takes the first and [`crate::Resolved::for_entry`] refuses it so the person can
+//! choose; the same input would name instants an hour apart in SQL and in Rust.
+//! Where the time never happens, Postgres moves it forward like `compatible`. Resolve input in Rust with [`crate::resolve`] and bind the
 //! instant.
 
 /// The civil date it is now in zone `zone`: `(now() AT TIME ZONE zone)::date`.

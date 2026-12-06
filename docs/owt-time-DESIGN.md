@@ -47,7 +47,8 @@ silent or wrong about calendar semantics, which is where the defects are.
    (`CST` names no rules and is ambiguous), POSIX strings (`CST6CDT`), fixed offsets
    (`+05:00`, `Etc/GMT+5`). Case is normalised to the database's spelling, so a column
    holds one spelling per zone. Legacy names of a place parse to its current name
-   (`US/Central` to `America/Chicago`, `Asia/Calcutta` to `Asia/Kolkata`), from a table
+   (`US/Central` to `America/Chicago`, `Australia/NSW` to `Australia/Sydney`,
+   `Asia/Calcutta` to `Asia/Kolkata`), from a table
    in `zone.rs` that a test checks against the database (same rules; every `US/`,
    `Canada/`, `Mexico/`, `Brazil/`, `Chile/` name covered), so equality holds across
    spellings. jiff exposes no link targets, and links that merge distinct places
@@ -62,16 +63,22 @@ silent or wrong about calendar semantics, which is where the defects are.
 5. **Gaps and folds are a value, with named policies.** `resolve` returns
    `Unique`, `Gap { earlier, later }` or `Fold { earlier, later }` rather than picking
    silently.
-   - `for_entry()` is the policy for a time a person types: a gap is refused (the time
-     does not exist that day; tell them), a fold takes its first occurrence (and may say
-     so).
+   - `for_entry(&zone)` is the policy for a time a person types (an appointment, a
+     scheduled send): only a time that happens exactly once is accepted. A gap is
+     refused (the time does not exist that day), and so is a fold: the time happens
+     twice, only the person knows which they meant, and in a clinical record a silent
+     guess an hour off is worse than a question. The `EntryError` names both offsets
+     (`2027-11-07 01:30 happens twice in America/Chicago: CDT (-05:00) or CST
+     (-06:00)` and their labels as fields), so the form asks; `choose(Occurrence)` then
+     takes the one picked.
    - `compatible()` never fails: a gap moves forward by its length, a fold takes the
      first occurrence (jiff's, Temporal's and RFC 5545's default). Day bounds use it, so
      a day whose midnight is skipped (Santiago in September) starts at the first instant
      that exists.
-   - Postgres's `timestamp AT TIME ZONE` agrees on gaps and takes the **second**
-     occurrence of a fold (`tests/postgres.rs` records it). So a typed wall time is
-     resolved in Rust, once, and the instant bound; SQL never resolves input.
+   - Postgres's `timestamp AT TIME ZONE` moves a gap forward like `compatible()` and
+     silently takes the **second** occurrence of a fold (`tests/postgres.rs` records
+     it), where `compatible()` takes the first and `for_entry` asks. So a typed wall
+     time is resolved in Rust, once, and the instant bound; SQL never resolves input.
 6. **Day bounds, not dates, in `WHERE`.** `day_bounds(d, zone)` is the half-open
    instant range of a local day, 23, 24 or 25 hours long. Filtering
    `at >= $start AND at < $end` uses a plain b-tree on `at`;

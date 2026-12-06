@@ -15,7 +15,10 @@
 //! * [`day_bounds`], [`range_bounds`]: civil dates to half-open instant ranges for
 //!   index-friendly `ts >= $1 AND ts < $2` queries. A day is 23, 24 or 25 hours.
 //! * [`resolve`] and [`Resolved`]: civil date-time to instant, with daylight-saving
-//!   gaps and folds made explicit and two named policies.
+//!   gaps and folds made explicit and named policies: [`Resolved::for_entry`] for
+//!   typed times (refuses both, with a message naming the offsets),
+//!   [`Resolved::choose`] once a person picks, [`Resolved::compatible`] for computed
+//!   times.
 //! * [`Deadline`]: "due on" a date, overdue from the next local midnight.
 //! * [`Calendar`]: open weekdays minus closures; business-day counts and
 //!   arithmetic, and [`calendar::us_federal_holidays`] to seed closures.
@@ -182,18 +185,58 @@ impl Resolved {
         }
     }
 
-    /// The policy for a time a person enters (a booking, a scheduled send): a gap is
-    /// refused (`None`, so the form says the time does not exist that day) and a
-    /// fold takes its first occurrence (the form may say so).
+    /// The policy for a time a person enters (a booking, an appointment, a scheduled
+    /// send): only a wall time that happens exactly once is accepted.
     ///
-    /// Postgres disagrees on folds: `'2027-11-07 01:30'::timestamp AT TIME ZONE
-    /// 'America/Chicago'` is the *second* 01:30 (CST), this is the first (CDT). Resolve
-    /// typed times here and bind the instant; never let SQL resolve them.
-    #[must_use]
-    pub fn for_entry(self) -> Option<OffsetDateTime> {
+    /// A gap is refused because the time never happens that day, and a fold because
+    /// it happens twice and only the person knows which they meant. The error names
+    /// both offsets (`2027-11-07 01:30 happens twice in America/Chicago: CDT (-05:00)
+    /// or CST (-06:00)`), so the form can ask; once they answer, take that occurrence
+    /// with [`Resolved::choose`].
+    ///
+    /// Postgres would not ask: `'2027-11-07 01:30'::timestamp AT TIME ZONE
+    /// 'America/Chicago'` silently takes the *second* 01:30 (CST). Resolve typed times
+    /// here and bind the instant; never let SQL resolve them.
+    ///
+    /// # Errors
+    ///
+    /// [`EntryError::Gap`] or [`EntryError::Fold`] when the wall time does not happen
+    /// exactly once in `zone`. `zone` must be the zone the time was resolved in; it
+    /// supplies the abbreviations and the wall time for the message.
+    pub fn for_entry(self, zone: &Zone) -> Result<OffsetDateTime, EntryError> {
         match self {
-            Self::Unique(at) | Self::Fold { earlier: at, .. } => Some(at),
-            Self::Gap { .. } => None,
+            Self::Unique(at) => Ok(at),
+            Self::Gap { earlier, later } => {
+                // `earlier` reads the wall time with the offset after the jump, which is
+                // the offset in force at `later`.
+                let after = zone.offset_at(later);
+                let wall = earlier.checked_to_offset(after).unwrap_or(earlier);
+                Err(EntryError::Gap {
+                    wall: PrimitiveDateTime::new(wall.date(), wall.time()),
+                    zone: zone.clone(),
+                    before: Label::at(zone, earlier),
+                    after: Label::at(zone, later),
+                })
+            }
+            Self::Fold { earlier, later } => Err(EntryError::Fold {
+                wall: local_date_time(earlier, zone),
+                zone: zone.clone(),
+                earlier_label: Label::at(zone, earlier),
+                later_label: Label::at(zone, later),
+            }),
+        }
+    }
+
+    /// The instant for an occurrence the person chose: the wall time itself when it
+    /// happens once, the chosen one of a fold, and `None` for a gap (there is nothing
+    /// to choose; ask for another time).
+    #[must_use]
+    pub fn choose(self, occurrence: Occurrence) -> Option<OffsetDateTime> {
+        match (self, occurrence) {
+            (Self::Unique(at), _)
+            | (Self::Fold { earlier: at, .. }, Occurrence::Earlier)
+            | (Self::Fold { later: at, .. }, Occurrence::Later) => Some(at),
+            (Self::Gap { .. }, _) => None,
         }
     }
 
@@ -207,6 +250,104 @@ impl Resolved {
             Self::Unique(at) | Self::Gap { later: at, .. } | Self::Fold { earlier: at, .. } => at,
         }
     }
+}
+
+/// Which occurrence of a repeated wall time a person chose; see [`Resolved::choose`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Occurrence {
+    /// The first, at the offset before clocks were set back (`CDT`).
+    Earlier,
+    /// The second, at the offset after (`CST`).
+    Later,
+}
+
+/// A zone's abbreviation and UTC offset at an instant, as a form shows them:
+/// `CDT (-05:00)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Label {
+    /// The abbreviation (`CDT`), or a numeric one (`-03`) where the database has none.
+    pub abbreviation: String,
+    /// The UTC offset.
+    pub offset: UtcOffset,
+}
+
+impl Label {
+    fn at(zone: &Zone, instant: OffsetDateTime) -> Self {
+        Self {
+            abbreviation: zone.abbreviation_at(instant),
+            offset: zone.offset_at(instant),
+        }
+    }
+}
+
+impl std::fmt::Display for Label {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (h, m, _) = self.offset.as_hms();
+        let sign = if self.offset.is_negative() { '-' } else { '+' };
+        write!(
+            f,
+            "{} ({sign}{:02}:{:02})",
+            self.abbreviation,
+            h.unsigned_abs(),
+            m.unsigned_abs()
+        )
+    }
+}
+
+/// `2027-11-07 01:30` (seconds shown only when not zero).
+struct Wall(PrimitiveDateTime);
+
+impl std::fmt::Display for Wall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let t = self.0.time();
+        write!(
+            f,
+            "{} {:02}:{:02}",
+            fmt::date(self.0.date()),
+            t.hour(),
+            t.minute()
+        )?;
+        if t.second() != 0 {
+            write!(f, ":{:02}", t.second())?;
+        }
+        Ok(())
+    }
+}
+
+/// A wall time a person entered that does not name exactly one instant; see
+/// [`Resolved::for_entry`]. The message is fit to show on the form.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum EntryError {
+    /// The time never happens that day: clocks jumped over it.
+    #[error(
+        "{} does not exist in {zone}: clocks move forward from {before} to {after}",
+        Wall(*wall)
+    )]
+    Gap {
+        /// The wall time entered.
+        wall: PrimitiveDateTime,
+        /// The zone it was read in.
+        zone: Zone,
+        /// The zone's abbreviation and offset before the jump.
+        before: Label,
+        /// The zone's abbreviation and offset after the jump.
+        after: Label,
+    },
+    /// The time happens twice: clocks were set back over it. Ask which.
+    #[error(
+        "{} happens twice in {zone}: {earlier_label} or {later_label}",
+        Wall(*wall)
+    )]
+    Fold {
+        /// The wall time entered.
+        wall: PrimitiveDateTime,
+        /// The zone it was read in.
+        zone: Zone,
+        /// The zone's abbreviation and offset at the first occurrence.
+        earlier_label: Label,
+        /// The zone's abbreviation and offset at the second occurrence.
+        later_label: Label,
+    },
 }
 
 /// What wall-clock time `local` names in `zone`; see [`Resolved`] for the gap and
@@ -358,7 +499,18 @@ mod tests {
                 later: datetime!(2027-03-14 08:30 UTC),
             }
         );
-        assert_eq!(resolve(datetime!(2027-03-14 02:30), &z).for_entry(), None);
+        let gap = resolve(datetime!(2027-03-14 02:30), &z)
+            .for_entry(&z)
+            .unwrap_err();
+        assert_eq!(
+            gap.to_string(),
+            "2027-03-14 02:30 does not exist in America/Chicago: \
+             clocks move forward from CST (-06:00) to CDT (-05:00)"
+        );
+        assert_eq!(
+            resolve(datetime!(2027-03-14 02:30), &z).choose(Occurrence::Earlier),
+            None
+        );
         assert_eq!(
             local_date_time(resolve(datetime!(2027-03-14 02:30), &z).compatible(), &z),
             datetime!(2027-03-14 03:30)
@@ -371,7 +523,36 @@ mod tests {
                 later: datetime!(2027-11-07 07:30 UTC),
             }
         );
-        assert_eq!(fold.for_entry(), Some(datetime!(2027-11-07 06:30 UTC)));
+        let err = fold.for_entry(&z).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "2027-11-07 01:30 happens twice in America/Chicago: CDT (-05:00) or CST (-06:00)"
+        );
+        let EntryError::Fold {
+            earlier_label,
+            later_label,
+            ..
+        } = err
+        else {
+            panic!("a fold");
+        };
+        assert_eq!(
+            (
+                earlier_label.abbreviation.as_str(),
+                later_label.abbreviation.as_str()
+            ),
+            ("CDT", "CST")
+        );
+        let earlier = datetime!(2027-11-07 06:30 UTC);
+        assert_eq!(fold.choose(Occurrence::Earlier), Some(earlier));
+        assert_eq!(
+            fold.choose(Occurrence::Later),
+            Some(datetime!(2027-11-07 07:30 UTC))
+        );
+        assert_eq!(fold.compatible(), earlier);
+        let plain = resolve(datetime!(2027-07-04 15:00), &z);
+        assert_eq!(plain.for_entry(&z), Ok(datetime!(2027-07-04 20:00 UTC)));
+        assert_eq!(plain.choose(Occurrence::Later), plain.unique());
         assert_eq!(fold.unique(), None);
         assert_eq!(
             resolve(datetime!(2027-07-04 15:00), &z).unique(),
