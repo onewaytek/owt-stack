@@ -53,6 +53,8 @@ let s = Show::Date;
 let t = jiff::Timestamp::MIN;
 let u = convert::timestamp(at);
 let v = text::date(t, &zone);
+let d = time::macros::date!(2026 - 10 - 14);
+let e = macros::date ! (2026 - 10 - 14);
 // SELECT current_date in a comment
 let q = "SELECT current_date"; // session-date
 let r = "SELECT created_at::date FROM a"; // date-cast

@@ -15,8 +15,8 @@
 #   naive-timestamp  timestamp without time zone; in *.sql a bare `timestamp` type; a
 #                    `::timestamp` cast (in *.rs as date-cast)
 #   date-cast        `::date` of an expression (not `$1::date` or a literal) with no AT
-#                    TIME ZONE on the line (in *.rs case-sensitive, not followed by `(`
-#                    or `:`, and not on a `use` line)
+#                    TIME ZONE on the line (in *.rs case-sensitive, not followed by `(`,
+#                    `:` or `!`, and not on a `use` line)
 #   date-trunc       two-argument date_trunc('unit', x): the session zone's boundaries
 #   extract          extract(dow|hour|day|...) (not epoch) or to_char( with no AT TIME
 #                    ZONE on the line
@@ -115,6 +115,8 @@ findings() {
             # is a civil date already.
             d = c
             gsub(/(\$[0-9]+|'"'"'[^'"'"']*'"'"')::date/, "", d)
+            # In *.rs a macro call (`time::macros::date!(2026 - 10 - 14)`) is a literal.
+            if (!sql) gsub(/::date[[:space:]]*!/, "", d)
             if (!zoned && d ~ /::date([^a-z0-9_(:]|$)/ && (sql || l !~ /^[[:space:]]*(pub[[:space:]]+)?use[[:space:]]/)) hit("date-cast")
             if (l ~ /date_trunc[[:space:]]*\([[:space:]]*'"'"'[^'"'"']*'"'"'[[:space:]]*,[^,()]*(\([^()]*\)[^,()]*)*\)/) hit("date-trunc")
             if (!zoned && (l ~ ("extract[[:space:]]*\\([[:space:]]*" units "[[:space:]]+from") || l ~ /to_char[[:space:]]*\(/)) hit("extract")

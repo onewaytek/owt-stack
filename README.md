@@ -1867,7 +1867,7 @@ entry to `ALL`, and a test here pins each file's SHA-256. A migration moves the 
 already there along with the schema, so a database that has run the library for
 years ends in the state a new one starts in. The constraints hold what the library
 assumes (names in stored form, Argon2 hashes or none, no hash where password sign-in
-is off, links of 30 days at most, non-empty subjects), so a row written around it
+is off, links of 720 hours at most, non-empty subjects), so a row written around it
 (an import, a console) cannot be one it would misread. After the migrations run, at
 every start and before serving, the app awaits
 `owt_accounts::migrations::complete(&pool)`: it moves rows made before a migration
@@ -1929,6 +1929,7 @@ anything else.
 | `owt_accounts_revoked_sessions` | `revoked_sessions` | `revoked_sessions_pkey`, `revoked_sessions_expires_at` | | |
 | `owt_accounts_confirmed_emails` | | | | `sign_in_links.sent_to`, `account_identities.verified_email` |
 | `owt_accounts_passkeys` | `account_webauthn_users`, `account_passkeys`, `account_passkey_ceremonies` | `account_webauthn_users_pkey`, `account_webauthn_users_user_handle_key`, `account_passkeys_pkey`, `account_passkeys_id_seq`, `account_passkeys_credential_id_key`, `account_passkeys_account`, `account_passkey_ceremonies_pkey`, `account_passkey_ceremonies_expiry` | | |
+| `owt_accounts_link_lifetime_hours` | | | | constraint `sign_in_links_lifetime` on `sign_in_links` again, in hours (`720 hours`, the same span in every session zone) |
 
 Each table is also a type of its name, and its triggers and constraints are its own.
 An app that already has any of these names (a table, view, index, sequence, type or
@@ -5826,8 +5827,12 @@ fragment::assert_same_element(&page.text(), "<main id=\"m\"> <p>Hi</p></main>", 
 // `asset_versions` drops the `?v=…` fingerprint from URLs under `/static/` (and only
 // those: a page link like `/watch?v=abc` keeps it), so a snapshot recorded with the
 // stylesheet built matches a test job that builds no CSS. Assets under another prefix:
-// `asset_versions_under("/assets")`.
-let normalize = Normalizer::new().uuids("<uuid>").asset_versions();
+// `asset_versions_under("/assets")`. `minutes` masks `owt_web::text::minute`'s
+// `2026-12-06 1:49 PM CST` (any zone's label), so the snapshot survives the clock and DST.
+let normalize = Normalizer::new()
+    .uuids("<uuid>")
+    .asset_versions()
+    .minutes("<when>");
 # if false { // no snapshots beside the README
 let mut golden = Golden::new("tests/golden/pages");
 golden.take("home", normalize.normalize(&page.text()));

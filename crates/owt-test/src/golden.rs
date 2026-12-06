@@ -72,6 +72,20 @@ impl Normalizer {
         )
     }
 
+    /// Mask what `owt_web::text::minute` (and `owt_time::fmt::minute`) shows, such as
+    /// `2026-12-06 1:49 PM CST`, as `with`: a snapshot of a page that shows a clock
+    /// time stays the same when the clock, the zone's offset or its daylight saving
+    /// moves. The zone's label is an abbreviation (`CST`, `UTC`) or, for a zone that
+    /// has none, a numeric offset (`+0530`, `-03`). The `datetime` attribute of
+    /// `owt_web::text::time_tag` is RFC 3339 and is not touched; mask it separately.
+    #[must_use]
+    pub fn minutes(self, with: &str) -> Self {
+        self.mask(
+            r"\b\d{4}-\d{2}-\d{2} (?:1[0-2]|[1-9]):[0-5]\d [AP]M (?:[A-Z]{2,6}|[+-]\d{2}(?::?\d{2})?)\b",
+            with,
+        )
+    }
+
     /// Drop the `?v=<hash>` an `owt_web::assets::Assets` URL carries, so a page
     /// recorded with the stylesheet built compares equal to one rendered where it is
     /// not (a test job that builds no CSS gets the bare URL): the link reads
@@ -253,6 +267,33 @@ mod tests {
             n.normalize(html),
             "<p class=\"a\"> Tom &amp; Jerry</p>\n<a href=\"/s/<uuid>/\">TODAY HH:MM</a>\n"
         );
+    }
+
+    /// What `owt_web::text::minute` renders, in any zone and on either side of a DST
+    /// change, masks to one string; the RFC 3339 attribute and a bare date stay.
+    #[test]
+    fn minutes_mask_the_wall_clock_in_any_zone() {
+        use std::time::{Duration, SystemTime};
+        let n = Normalizer::new().minutes("<when>");
+        let t = SystemTime::UNIX_EPOCH + Duration::from_mins(30_092_845); // 2027-03-20 19:25 UTC
+        for zone in [
+            "America/Chicago",
+            "UTC",
+            "Asia/Kolkata",
+            "America/Sao_Paulo",
+        ] {
+            let zone = owt_time::Zone::parse(zone).unwrap();
+            for t in [t, t + Duration::from_hours(200 * 24)] {
+                let shown = owt_web::text::minute(t, &zone);
+                let page =
+                    format!("<time datetime=\"2027-03-20T19:25:00Z\">{shown}</time> 2027-03-20");
+                assert_eq!(
+                    n.normalize(&page),
+                    "<time datetime=\"2027-03-20T19:25:00Z\">\n<when>\n</time> 2027-03-20\n",
+                    "{shown}"
+                );
+            }
+        }
     }
 
     /// A fingerprinted asset URL and a bare one are one link.
