@@ -1352,7 +1352,8 @@ async fn list(
             bool,
         ),
     >(sqlx::AssertSqlSafe(format!(
-        "SELECT {COLUMNS}, coalesce(to_char(last_sign_in, 'YYYY-MM-DD'), ''), password_sign_in
+        "SELECT {COLUMNS}, coalesce(to_char(last_sign_in AT TIME ZONE 'UTC', 'YYYY-MM-DD'), ''),
+                    password_sign_in
              {FROM}
              ORDER BY username LIMIT $5 OFFSET $6"
     )))
@@ -1632,8 +1633,8 @@ async fn load(db: impl PgExecutor<'_>, id: i64) -> owt_web::Result<Loaded> {
             bool,
         ),
     >(sqlx::AssertSqlSafe(format!(
-        "SELECT {COLUMNS}, to_char(created_at, 'YYYY-MM-DD'),
-                    coalesce(to_char(last_sign_in, 'YYYY-MM-DD HH24:MI'), ''),
+        "SELECT {COLUMNS}, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'),
+                    coalesce(to_char(last_sign_in AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI'), ''),
                     password_sign_in
              FROM accounts WHERE id = $1"
     )))
@@ -1665,8 +1666,8 @@ async fn local_identities(
     id: i64,
 ) -> sqlx::Result<Vec<(String, String, String, String)>> {
     sqlx::query_as(
-        "SELECT key, subject, to_char(created_at, 'YYYY-MM-DD'),
-                to_char(last_sign_in, 'YYYY-MM-DD HH24:MI')
+        "SELECT key, subject, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'),
+                to_char(last_sign_in AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI')
          FROM account_local_identities WHERE account_id = $1 ORDER BY key, subject",
     )
     .bind(id)

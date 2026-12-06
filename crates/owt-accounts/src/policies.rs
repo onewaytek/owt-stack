@@ -109,7 +109,7 @@ impl Version {
 }
 
 const COLUMNS: &str = "id, kind, version, title, body_markdown, summary,
-     to_char(effective_date, 'YYYY-MM-DD') AS effective_date,
+     to_char(effective_date, 'YYYY-MM-DD') AS effective_date, -- time-lint: allow a date has no zone
      to_char(published_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS published_at,
      content_sha256";
 
@@ -1801,9 +1801,10 @@ async fn new_draft(
 ) -> owt_web::Result<Response> {
     let doc = *this.document(&kind).ok_or(owt_web::Error::NotFound)?;
     let base = current(&this.0.pool, doc.slug).await?;
-    let today: String = sqlx::query_scalar("SELECT to_char(current_date, 'YYYY-MM-DD')")
-        .fetch_one(&this.0.pool)
-        .await?;
+    let today: String =
+        sqlx::query_scalar("SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD')")
+            .fetch_one(&this.0.pool)
+            .await?;
     let made = draft(
         &this.0.pool,
         doc.slug,
