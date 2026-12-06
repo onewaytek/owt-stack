@@ -275,7 +275,7 @@ mod tests {
     fn minutes_mask_the_wall_clock_in_any_zone() {
         use std::time::{Duration, SystemTime};
         let n = Normalizer::new().minutes("<when>");
-        let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_805_570_700);
+        let t = SystemTime::UNIX_EPOCH + Duration::from_mins(30_092_845); // 2027-03-20 19:25 UTC
         for zone in [
             "America/Chicago",
             "UTC",
@@ -283,7 +283,7 @@ mod tests {
             "America/Sao_Paulo",
         ] {
             let zone = owt_time::Zone::parse(zone).unwrap();
-            for t in [t, t + Duration::from_secs(200 * 86_400)] {
+            for t in [t, t + Duration::from_hours(200 * 24)] {
                 let shown = owt_web::text::minute(t, &zone);
                 let page =
                     format!("<time datetime=\"2027-03-20T19:25:00Z\">{shown}</time> 2027-03-20");
