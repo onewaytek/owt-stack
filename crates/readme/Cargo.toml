@@ -26,13 +26,14 @@ owt-llm.workspace = true
 owt-runtime = { workspace = true, features = ["redis"] }
 owt-storage.workspace = true
 owt-test.workspace = true
+owt-time = { workspace = true, features = ["sqlx", "serde"] }
 owt-web.workspace = true
 redis.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
-time.workspace = true
+time = { workspace = true, features = ["macros"] }
 tokio.workspace = true
 tracing.workspace = true
 

@@ -28,6 +28,9 @@ hmac = "0.13"
 getrandom = "0.4"
 governor = { version = "0.10", default-features = false, features = ["std", "dashmap"] }
 html-escape = "0.3"
+# Zone rules and civil arithmetic inside owt-time only; the tz database is compiled in,
+# so a binary's rules never depend on its image's /usr/share/zoneinfo.
+jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 http-body-util = "0.1"
 hyper = { version = "1.11", default-features = false }
 hyper-util = { version = "0.1.21", default-features = false }
@@ -88,6 +91,7 @@ owt-storage = { path = "crates/owt-storage" }
 owt-audit = { path = "crates/owt-audit" }
 owt-mail = { path = "crates/owt-mail" }
 owt-llm = { path = "crates/owt-llm" }
+owt-time = { path = "crates/owt-time" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

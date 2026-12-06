@@ -28,8 +28,9 @@ lint:
 # The builds `lint` cannot see: a crate without its default features (owt-auth without
 # `jwt` is how owt-accounts builds it), and owt-accounts without `passkeys`, which must
 # neither build nor link webauthn-rs and must still pass its own tests (`test` runs them
-# with every feature).
+# with every feature); owt-time without its `sqlx` and `serde` features.
 features:
+    cargo clippy -p owt-time --all-targets --no-default-features --locked -- -D warnings
     cargo clippy -p owt-change --all-targets --no-default-features --locked -- -D warnings
     cargo clippy -p owt-auth --all-targets --no-default-features --locked -- -D warnings
     cargo clippy -p owt-accounts --all-targets --locked -- -D warnings
