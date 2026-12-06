@@ -59,6 +59,19 @@ let r = "SELECT created_at::date FROM a"; // date-cast
 let w = "SELECT created_at::timestamp FROM a"; // naive-timestamp
 #[expect(clippy::disallowed_methods, reason = "time baseline: adopted with the lint")] // clippy-baseline
 #[expect(clippy::disallowed_methods, reason = "bookkeeping instant")]
+#[expect( // clippy-baseline
+    clippy::disallowed_methods,
+    reason = "time baseline: a wrapped attribute over two lines"
+)]
+#[expect( // clippy-baseline
+    clippy::disallowed_methods,
+    reason = "time baseline: a wrapped attribute over three lines, and a reason that goes on"
+)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "bookkeeping instant, wrapped and not a baseline"
+)]
+#[allow(dead_code)]
 let z = "SELECT now()::date"; // time-lint: allow a fixture
 RS
 cp migrations/0001_init.sql target/ignored.sql

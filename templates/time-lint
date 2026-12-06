@@ -24,6 +24,8 @@
 #                    line: calendar arithmetic in the session zone
 #   clippy-baseline  in *.rs, a clippy::disallowed_methods expect or allow whose reason
 #                    starts "time baseline": a site the app's adoption marked, not fixed
+#                    (an attribute rustfmt wrapped over several lines counts once, at its
+#                    first line)
 #
 # Not checked: a comment line (`--` in *.sql, `//` in *.rs), the rest of a *.sql line
 # after `--`, and a line carrying `time-lint: allow <reason>` (in a comment on that
@@ -67,6 +69,7 @@ findings() {
             timetz = w("(timetz|time with time zone)")
             units = "(dow|isodow|doy|hour|minute|day|week|month|quarter|year|isoyear)"
         }
+        FNR == 1 { acc = "" }
         {
             raw = $0
             l = tolower($0)
@@ -77,6 +80,17 @@ findings() {
                 sub(/--.*/, "", l)
             } else {
                 if (l ~ /^[[:space:]]*\/\//) next
+                # An attribute rustfmt wrapped over several lines is joined (at most 12
+                # lines) and judged whole, reported at its first line.
+                if (acc != "") {
+                    acc = acc " " l
+                    if (l ~ /\)\]/ || ++n >= 12) {
+                        if (acc ~ /disallowed_methods/ && acc ~ /reason[[:space:]]*=[[:space:]]*"time baseline/) printf "%s:%d: clippy-baseline: %s\n", FILENAME, accline, accraw
+                        acc = ""
+                    }
+                    next
+                }
+                if (l ~ /#\[[[:space:]]*(expect|allow)[[:space:]]*\(/ && l !~ /\)\]/) { acc = l; accline = FNR; accraw = raw; n = 0; next }
                 if (l ~ /disallowed_methods/ && l ~ /reason[[:space:]]*=[[:space:]]*"time baseline/) { hit("clippy-baseline"); next }
             }
             zoned = (l ~ /at[[:space:]]+time[[:space:]]+zone/)
