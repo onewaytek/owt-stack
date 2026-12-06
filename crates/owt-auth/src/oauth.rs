@@ -1469,7 +1469,7 @@ mod tests {
     /// leeway: a token good for five minutes stands at six and is refused at seven.
     #[tokio::test]
     async fn an_injected_clock_decides_whether_an_id_token_has_expired() {
-        let issued = 1_800_000_000_i64;
+        let issued = 1_700_000_000_i64; // 2023: long past on the system clock
         let mut claims = id_token("42");
         claims["exp"] = (issued + 300).into();
         let answer = serde_json::json!({"access_token": "a", "id_token": jwt(&claims)});
