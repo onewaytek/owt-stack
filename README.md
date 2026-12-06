@@ -371,8 +371,9 @@ pub fn router(key: cookie::Key, assets: Assets, cross_origin: CrossOrigin, pool:
     // is a step before launch, since report-only blocks nothing. `report_to` keeps the
     // reports coming once enforced, so breakage in the field reaches the log.
     let csp = Csp::new().report_only(true).report_to("/csp-reports");
-    // The report route: outside the session and `CrossOrigin`, since reports carry no
-    // cookies and may come from a browser's own uploader.
+    // The report route: outside the session and `CrossOrigin`, since reports may come
+    // from a browser's own uploader without `Origin` (a same-origin one can carry
+    // cookies; the route never reads them).
     let reports = csp.reports();
     let routes = Router::new()
         .route("/healthz", get(owt_web::healthz))
@@ -7851,10 +7852,26 @@ The router example under "Wiring an app" composes the layers; beyond it:
   the session and `CrossOrigin`. Each violation is one WARN line, `content security
   policy violation`, with `directive` (the effective one), `blocked` (the origin, a
   scheme such as `data:`, or `inline`/`eval`, never a path or query), `document` (the
-  page's path without its query, opaque segments masked) and `disposition` (`enforce`
-  or `report`); samples, referrers and full URLs are never logged, and at most ten
-  lines come from one request (the rest counted in `more`). The route needs no
-  authentication and bounds itself: a body over 64 KiB is a 413, more than 60
+  page's path without its query or fragment, every segment with a digit or an opaque
+  one masked: `/items/42/edit` is logged as `/items/{masked}/edit`) and `disposition`
+  (`enforce` or `report`); samples, referrers and full URLs are never logged, and at
+  most ten lines come from one request (the rest counted in `more`). A name typed into
+  a URL by hand (`/clients/smith`) is a lower-case word the default cannot tell from a
+  route; `mask_with` adds the app's own rule, which masks more and never less, such as
+  an allow-list of route words:
+
+  ```rust
+  use owt_web::headers::Csp;
+  const ROUTE_WORDS: &[&str] = &["clients", "notes", "edit", "new"];
+  // `/clients/smith/notes` is logged as `/clients/{masked}/notes`.
+  let _csp = Csp::new()
+      .report_to("/csp-reports")
+      .mask_with(|seg| !ROUTE_WORDS.contains(&seg));
+  ```
+
+  The route never reads a report's cookies (a same-origin one can carry them) and
+  needs no authentication; it bounds itself: a body over 64 KiB is a 413 (masking
+  reads the parsed report, so it cannot push an accepted body over the cap), more than 60
   reports a minute from one client (an IPv6 /64 is one client; every client shares one
   budget without `ConnectInfo`) a 429, any other content type a 415.
   htmx needs `htmx.config.includeIndicatorStyles = false` (or its
