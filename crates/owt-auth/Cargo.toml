@@ -24,6 +24,7 @@ argon2.workspace = true
 base64.workspace = true
 getrandom.workspace = true
 governor.workspace = true
+owt-time.workspace = true
 hmac = { workspace = true, features = ["zeroize"] }
 jsonwebtoken = { workspace = true, features = ["rust_crypto"], optional = true }
 rand.workspace = true
@@ -42,6 +43,7 @@ url.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+time.workspace = true
 proptest.workspace = true
 axum = { workspace = true, features = ["tokio", "http1", "json"] }
 rsa.workspace = true

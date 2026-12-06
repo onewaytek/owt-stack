@@ -481,6 +481,15 @@ let staff = Sessions::<SessionData>::from_vars("myapp", "__Host-session", max_ag
 assert_eq!(staff.idle(), Duration::from_mins(15));
 let capped = staff.absolute_lifetime(Duration::from_hours(12));
 assert_eq!(capped.absolute(), Duration::from_hours(12));
+// Expiry, the idle timeout and `Session::idle_remaining` read the system clock unless
+// `with_clock` gives another: the app's one injected clock, or a test's ManualClock.
+let clock = owt_test::clock::ManualClock::new(time::macros::datetime!(2027-03-14 12:00 UTC));
+let timed = capped.with_clock(clock.clone());
+let cookie = timed.seal("id", &SessionData);
+clock.advance(time::Duration::minutes(14));
+assert!(timed.unseal(&cookie).is_some());
+clock.advance(time::Duration::minutes(1));
+assert!(timed.unseal(&cookie).is_none(), "15 minutes idle");
 # Ok(()) }
 ```
 
@@ -1486,6 +1495,12 @@ let sso = oauth::Client {
     client_secret: "secret".into(),
     redirect_uri: "https://app.example/auth/callback".into(),
 };
+
+// The ID token's `exp` is held to the system clock; `with_clock` reads another (the
+// app's injected clock, a ManualClock in tests) for `complete`, `complete_with_tokens`
+// and `refresh`.
+let clock = owt_time::SystemClock;
+let _who = sso.with_clock(&clock).complete(&http, &pending, state, code).await?;
 
 // An app that calls the provider's APIs as the person keeps what the token endpoint
 // granted, after every check `complete` makes. Store the tokens sealed, never in
@@ -3625,7 +3640,10 @@ let social = SocialSignIn::new(pool.clone(), oauth::http_client()?, providers, W
     .sign_in_page("/login")                  // failures land here with ?social=
     .connections_page("/account/connections") // connects and removals land here
     .after_sign_in("/")                      // when the form gave no `next` on this site
-    .connect_within(Duration::from_mins(15)); // how recent a sign-in a connect needs
+    .connect_within(Duration::from_mins(15)) // how recent a sign-in a connect needs
+    // The pending sign-in's window, `connect_within` and the ID token's expiry read
+    // this clock: the one the app's `Sessions::with_clock` has (a ManualClock in tests).
+    .with_clock(owt_time::SystemClock);
 
 // The start form's redirect goes to the provider: allow its origin in form-action.
 let mut form_action = vec!["'self'".to_owned()];
@@ -5224,7 +5242,10 @@ midnight where clocks fall back onto midnight (Atlantic/Azores).
 
 **In tests.** `owt_test::clock::ManualClock` is a `Clock` the test sets and advances;
 clones share one instant, so the test keeps one and the app holds another as its
-`Arc<dyn Clock>`. `owt_test::zones` has `AHEAD` (Pacific/Kiritimati, UTC+14), `BEHIND`
+`Arc<dyn Clock>`. Sessions (`Sessions::with_clock`), sign-in with a provider
+(`SocialSignIn::with_clock`) and OAuth's ID-token check (`oauth::Client::with_clock`)
+take the same clock, so a test moves session expiry, idle timeouts and sign-in
+windows without waiting. `owt_test::zones` has `AHEAD` (Pacific/Kiritimati, UTC+14), `BEHIND`
 (Pacific/Pago_Pago, UTC-11), `CHICAGO`, `NEW_YORK`, `UTC`, `for_each_zone`, and the
 DST days `dst::CHICAGO_SPRING_2027` (23 hours, 02:00 skipped) and
 `dst::CHICAGO_FALL_2027` (25 hours, 01:00 repeated). After migrating, an app's test
