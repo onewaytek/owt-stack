@@ -3,7 +3,8 @@
 # README's "Scaffolding" says: it passes, and each kind of drift (a vendored file
 # edited or missing, a disallowed method missing from clippy.toml, a caller changed outside its `# owt:app` lines, another owt-stack
 # pin, a toolchain channel, a lint line, a group-level allow, a member crate outside
-# the workspace's lints, a dependency major) is refused. `just templates` runs it;
+# the workspace's lints, a dependency major, a migrations/ directory without a build.rs
+# rerun trigger) is refused. `just templates` runs it;
 # bash 3.2, git, awk, diff and just, with GNU or BSD (macOS) tools: no `sed -i`. Also:
 # a bare `just` in that app lists the recipes.
 set -euo pipefail
@@ -179,6 +180,20 @@ else
     fails=$((fails + 1))
 fi
 
+# A crate with migrations/ has a build script that reruns when they change.
+fresh; mkdir -p "$work/app/migrations"
+expect refuse "migrations/ without build.rs"
+cp "$here/templates/build.rs" "$work/app/build.rs"
+expect pass "migrations/ with templates/build.rs"
+printf 'fn main() {\n    println!("cargo::rerun-if-changed=assets");\n}\n' >"$work/app/build.rs"
+expect refuse "migrations/ with a build.rs that does not watch them"
+printf 'fn main() {\n    println!("cargo::rerun-if-changed=migrations");\n    css();\n}\n' >"$work/app/build.rs"
+expect pass "migrations/ with a build.rs of the app's own that watches them"
+fresh; workspace; printf '\n[lints]\nworkspace = true\n' >>"$work/app/crates/m/Cargo.toml"
+mkdir -p "$work/app/crates/m/migrations"
+expect refuse "a member crate's migrations/ without build.rs"
+cp "$here/templates/build.rs" "$work/app/crates/m/build.rs"
+expect pass "a member crate's migrations/ with templates/build.rs"
 # Concurrency groups: a duplicate or superseded run cancels itself where cancelling is
 # safe (each caller's group, and whether it cancels, is asserted), and the callers that
 # release, publish or delete queue instead.

@@ -31,7 +31,10 @@
 # - a dependency the app names directly at another major than owt-stack's
 #   [workspace.dependencies] (0.x counts the minor as the major), in any Cargo.toml of
 #   the app outside target/; a renamed dependency (`package = "..."`) counts as the
-#   package it names.
+#   package it names;
+# - a crate (a manifest with [package]) beside a migrations/ directory whose build.rs
+#   is missing or does not print `cargo:rerun-if-changed=migrations`
+#   (templates/build.rs).
 #
 # rust-ci.yml's `template-drift` step and owt.just's `drift` recipe run it from
 # owt-stack at the commit the app's Cargo.lock pins. Bash 3.2 (macOS's), git, awk, diff
@@ -183,6 +186,20 @@ if [ -f "$app/Cargo.toml" ] && grep -qE '^[[:space:]]*\[[[:space:]]*workspace\.l
         ' "$manifest" || problem "${manifest#"$app"/} lacks '[lints] workspace = true': the crate builds without the workspace's lints"
     done <<<"$manifests"
 fi
+
+# A crate with a migrations/ directory (which `sqlx::migrate!()` embeds when it
+# compiles) reruns its build when the directory changes.
+while IFS= read -r manifest; do
+    [ -n "$manifest" ] || continue
+    dir=$(dirname "$manifest")
+    [ -d "$dir/migrations" ] && grep -qE '^[[:space:]]*\[[[:space:]]*package[[:space:]]*\]' "$manifest" || continue
+    rel=${dir#"$app"}; rel=${rel#/}; rel=${rel:+$rel/}
+    if [ ! -f "$dir/build.rs" ]; then
+        problem "${rel}build.rs is missing: ${rel}migrations/ needs a rerun trigger (copy owt-stack's templates/build.rs)"
+    elif ! grep -qE 'cargo::?rerun-if-changed=migrations"' "$dir/build.rs"; then
+        problem "${rel}build.rs does not print 'cargo:rerun-if-changed=migrations' (see owt-stack's templates/build.rs)"
+    fi
+done <<<"$manifests"
 
 # Dependency majors: package and requirement of each direct dependency with a version
 # (a renamed one, `package = "..."`, under the package it names).

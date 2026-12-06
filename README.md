@@ -42,8 +42,9 @@ Outside the crates:
 | `templates/rust-toolchain.toml`, `templates/owt-audit.toml`, `templates/lints.toml`, `templates/crypto-profile.toml` | the toolchain pin (owt-stack's own), the advisories owt-stack's crates bring (owt-stack's `.cargo/audit.toml`, vendored as `.cargo/owt-audit.toml`), the lint table every app's `Cargo.toml` carries, and the optimised cryptography crates of its dev profile |
 | `templates/time-lint`, `templates/clippy.toml` | the time rules as checks ("Time and dates"): the SQL lint every app vendors as `scripts/time-lint`, on a per-file baseline that may only fall, and the disallowed methods (the server's zone, an instant's date or wall time without a zone, a fixed offset) every app's `clippy.toml` carries; owt-stack's own `clippy.toml` is the template |
 | `templates/workflows/` | the app's workflow callers (`ci`, `pr`, `rc`, `rc-nightly`, `release`, `image`, `requeue-rc`, `housekeeping`): verbatim but for lines ending in `# owt:app` and the owt-stack pin |
+| `templates/build.rs` | the build script of an app crate with `migrations/`: rebuilds when a migration file is added, so `sqlx::migrate!()` embeds it ("Rolling deploys" and the paragraph after it) |
 | `templates/CLAUDE.md` | the skeleton of an app's `CLAUDE.md`: one heading set for every repository's orientation for agents |
-| `scripts/template-drift.sh` | the drift check `rust-ci.yml` runs (`template-drift`): an app's vendored scaffolding, lint table and shared dependency majors against the owt-stack commit its `Cargo.lock` pins |
+| `scripts/template-drift.sh` | the drift check `rust-ci.yml` runs (`template-drift`): an app's vendored scaffolding, migrations' rerun trigger, lint table and shared dependency majors against the owt-stack commit its `Cargo.lock` pins |
 | `templates/vendor-js` | downloads the vendored browser files `vendor.pins` lists, refusing any hash mismatch |
 | `templates/dependabot.yml` | an app's `.github/dependabot.yml`: weekly `fix(deps)` pull requests for its crates and its npm packages, minors and patches grouped, and a monthly `ci(deps)` one for its action and workflow pins |
 | `templates/Dockerfile` | Red Hat Hummingbird images throughout: cargo-chef, an npm Tailwind stage, a minimal non-root glibc runtime that keeps a shell (with `templates/dockerignore`) |
@@ -1988,6 +1989,50 @@ if let Err(e) = owt_runtime::db::migrate_locked(&pool, migrator, 8_531_207).awai
 }
 # Ok(()) }
 ```
+
+**Rolling deploys: a newer release's migrations are tolerated.** During a rolling
+deploy the new release's first pod migrates while pods of the previous release keep
+serving, and any of those that restarts (a probe, an eviction, a rollback) runs its
+migrator against a ledger holding versions its binary does not have. A bare
+`sqlx::migrate!()` run refuses that (`VersionMissing`) and the pod never starts again.
+`migrate_locked` (and `migrate_locked_to`, `migrate_locked_with`, and owt-accounts',
+owt-audit's, owt-crypt's and the queue's own migrators, which go through it or do the
+same) leaves those versions as they are, logs them at INFO, and applies only the
+pending migrations it knows. An app that migrates through `migrate_locked` needs no
+`set_ignore_missing(true)` of its own. What stays strict: a migration the binary does
+know must match the checksum the ledger recorded, so an edited shipped migration fails
+every start (`VersionMismatch`), in CI, under `just migrate` and in production. The
+contract this rests on is the apps' practice already: **each release's migrations are
+backward compatible with the release before it.** Add a table, a nullable column or a
+column with a default, an index (`CREATE INDEX CONCURRENTLY` in a `-- no-transaction`
+migration); drop, rename or tighten (`NOT NULL`, a narrower type) only in a later
+release, once no running binary reads or writes the old shape. A check that no other
+release has migrated the database sets `MIGRATE_UNKNOWN_APPLIED=refuse` (or
+`MigrateLock { unknown: UnknownApplied::Refuse, .. }`), which refuses them as sqlx does,
+unless the migrator itself was set to ignore them.
+
+```rust,no_run
+# async fn check(pool: sqlx::PgPool, migrator: &sqlx::migrate::Migrator) -> anyhow::Result<()> {
+use owt_runtime::db::{MigrateLock, UnknownApplied, migrate_locked_with};
+
+let strict = MigrateLock {
+    unknown: UnknownApplied::Refuse,
+    ..MigrateLock::from_env()?
+};
+migrate_locked_with(&pool, migrator, None, 8_531_207, strict).await?;
+# Ok(())
+# }
+```
+
+**A new migration file rebuilds the binary.** `sqlx::migrate!()` embeds `migrations/`
+when the crate compiles, and nothing tells cargo that adding a file there changes the
+crate: without a rerun trigger the new migration stays out of the binary (and out of
+`just migrate`) until some source file changes. Each app crate with a `migrations/`
+directory carries `templates/build.rs`, whose one line is
+`println!("cargo:rerun-if-changed=migrations");`, or adds that line to a build script
+of its own; the drift check refuses a crate without it ("Scaffolding"). owt-stack's
+own crates list their migrations with `include_str!` (adding one is an edit to the
+crate's source, and cargo tracks each included file), so they need none.
 
 **Provider identities are found by subject, never by email.** `identities::arrive`
 looks up the provider's key and the identity's subject, and nothing else. An address
@@ -6050,6 +6095,7 @@ release the app pins, verbatim, and checked: `rust-ci.yml`'s `template-drift` st
 | `crypto-profile.toml` | the root `Cargo.toml`'s `[profile.dev.package.*]` | each section whose package is in the app's `Cargo.lock`, with `opt-level = 3` (a package the lockfile lacks is left out) |
 | `workflows/<name>.yml` | `.github/workflows/<name>.yml` (or `.yaml`) | but for lines ending in `# owt:app`, and every owt-stack `uses:` (in any `*.yml` or `*.yaml` workflow) pinned at the `Cargo.lock` commit; `ci.yml` required, the others when present |
 | `lints.toml` | `Cargo.toml`'s `[lints.*]` or `[workspace.lints.*]` | every line present with its value; the app may add single-lint allows of its own, never a group-level one (`all`, `pedantic`, `correctness`, `suspicious`, `style`, `complexity`, `perf`, `cargo`, `nursery`, `restriction`, rust's `warnings`), in any `Cargo.toml`; with `[workspace.lints.*]`, every member crate (and a root package) carries `[lints] workspace = true` |
+| `build.rs` | `build.rs` beside each crate's `migrations/` | the crate's `build.rs` prints `cargo:rerun-if-changed=migrations` (an app's own build script adds that line) |
 | `justfile`, `CLAUDE.md`, `dependabot.yml` | `justfile`, `CLAUDE.md`, `.github/dependabot.yml` | starting points, not checked |
 
 The check also refuses a dependency the app names directly (in any `Cargo.toml`

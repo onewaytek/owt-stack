@@ -674,3 +674,39 @@ async fn identities_linked_before_0010_keep_their_verified_emails() {
     );
     db.drop().await;
 }
+
+/// A rolling deploy: a newer release of the crate recorded an entry this one does not
+/// have; this release's `run` still starts, and an entry it does have whose recorded
+/// checksum differs still fails.
+#[tokio::test]
+async fn a_newer_releases_entry_is_tolerated_an_edited_one_is_not() {
+    let Some(db) = Db::new().await else { return };
+    migrations::run(&db.pool).await.unwrap();
+    let newer = i64::try_from(ALL.len()).unwrap() + 1;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO {LEDGER} (version, description, success, checksum, execution_time)
+         VALUES ($1, 'owt_accounts_from_the_future', true, '\\x00', 0)"
+    )))
+    .bind(newer)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let again = migrations::run(&db.pool).await.unwrap();
+    assert_eq!(again, migrations::Migrated::default());
+
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE {LEDGER} SET checksum = '\\x00' WHERE version = 1"
+    )))
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let edited = migrations::run(&db.pool).await.unwrap_err();
+    assert!(
+        matches!(
+            edited,
+            MigrationError::Migrate(sqlx::migrate::MigrateError::VersionMismatch(1))
+        ),
+        "{edited:?}"
+    );
+    db.drop().await;
+}
