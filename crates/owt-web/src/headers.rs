@@ -166,6 +166,8 @@ struct CspInner {
     static_policy: bool,
     /// The report route's path, and the `Reporting-Endpoints` header naming it.
     reports: Option<(String, HeaderValue)>,
+    /// The app's extra masking rule for a report's logged `document`.
+    masker: crate::csp_report::Masker,
     rendered: Rendered,
 }
 
@@ -237,6 +239,7 @@ impl Csp {
             report_only: false,
             static_policy: false,
             reports: None,
+            masker: crate::csp_report::Masker::default(),
             rendered: Rendered::Segments(Vec::new()),
         };
         inner.rerender();
@@ -347,13 +350,34 @@ impl Csp {
         self
     }
 
+    /// Mask more of a report's logged `document` than the default does: a path segment
+    /// is logged as `{masked}` when `mask(segment)` is `true`. The default masks first
+    /// and cannot be loosened, so `mask` only sees non-empty segments it leaves readable
+    /// (short lower-case words: letters, `-`, `_`, `.`, no digit). An allow-list of the
+    /// app's route words also masks a name typed into a URL by hand (`/clients/smith`):
+    ///
+    /// ```
+    /// # use owt_web::headers::Csp;
+    /// const ROUTE_WORDS: &[&str] = &["clients", "notes", "edit", "new"];
+    /// let csp = Csp::new()
+    ///     .report_to("/csp-reports")
+    ///     // `/clients/smith/notes` is logged as `/clients/{masked}/notes`.
+    ///     .mask_with(|seg| !ROUTE_WORDS.contains(&seg));
+    /// ```
+    #[must_use]
+    pub fn mask_with(mut self, mask: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
+        Arc::make_mut(&mut self.0).masker = crate::csp_report::Masker::new(mask);
+        self
+    }
+
     /// The route that receives the reports [`report_to`](Self::report_to) asks for, to
-    /// merge outside the session and the cross-origin check (reports carry no cookies
-    /// and may come without `Origin`); an empty router without `report_to`.
+    /// merge outside the session and the cross-origin check (a report may come from the
+    /// browser's own uploader, without `Origin`; a same-origin one can carry cookies,
+    /// which the route never reads); an empty router without `report_to`.
     /// [`Stack`](crate::stack::Stack) merges it itself.
     pub fn reports(&self) -> axum::Router {
         match &self.0.reports {
-            Some((path, _)) => crate::csp_report::router(path),
+            Some((path, _)) => crate::csp_report::router(path, self.0.masker.clone()),
             None => axum::Router::new(),
         }
     }
