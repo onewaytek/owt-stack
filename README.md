@@ -40,7 +40,7 @@ Outside the crates:
 | `templates/owt.just`, `templates/justfile`, `templates/compose.yaml` | the commands every app answers to (`just check`, `just audit`, `just db`, `just dev-db`, `just dev`, `just hooks`, `just drift`), vendored verbatim as `owt.just` and imported by the app's own `justfile`, and Postgres and Redis for them ("Scaffolding") |
 | `templates/githooks/pre-push` | an app's `.githooks/pre-push`: `cargo fmt --check`, CI's commit-message rules and the app's own `.githooks/pre-push.d/*` before every push |
 | `templates/rust-toolchain.toml`, `templates/owt-audit.toml`, `templates/lints.toml`, `templates/crypto-profile.toml` | the toolchain pin (owt-stack's own), the advisories owt-stack's crates bring (owt-stack's `.cargo/audit.toml`, vendored as `.cargo/owt-audit.toml`), the lint table every app's `Cargo.toml` carries, and the optimised cryptography crates of its dev profile |
-| `templates/time-lint`, `templates/clippy.toml` | the time rules as checks ("Time and dates"): the SQL lint every app vendors as `scripts/time-lint`, on a per-file baseline that may only fall, and the disallowed methods (the OS clock, an instant's zone-less date) every app's `clippy.toml` carries |
+| `templates/time-lint`, `templates/clippy.toml` | the time rules as checks ("Time and dates"): the SQL lint every app vendors as `scripts/time-lint`, on a per-file baseline that may only fall, and the disallowed methods (the server's zone, an instant's date or wall time without a zone, a fixed offset) every app's `clippy.toml` carries; owt-stack's own `clippy.toml` is the template |
 | `templates/workflows/` | the app's workflow callers (`ci`, `pr`, `rc`, `rc-nightly`, `release`, `image`, `requeue-rc`, `housekeeping`): verbatim but for lines ending in `# owt:app` and the owt-stack pin |
 | `templates/CLAUDE.md` | the skeleton of an app's `CLAUDE.md`: one heading set for every repository's orientation for agents |
 | `scripts/template-drift.sh` | the drift check `rust-ci.yml` runs (`template-drift`): an app's vendored scaffolding, lint table and shared dependency majors against the owt-stack commit its `Cargo.lock` pins |
@@ -5194,12 +5194,19 @@ for_each_zone(|zone| {
 **Checks.** Three keep an app to the rule, each from the scaffolding ("Scaffolding"):
 
 - **clippy** (`templates/clippy.toml`, in the app's `clippy.toml`): `disallowed-methods`
-  refuses the OS clock (`OffsetDateTime::now_utc`, `now_local`, `UtcDateTime::now`,
-  `SystemTime::now`, chrono's `Utc::now` and `Local::now`, jiff's `Timestamp::now` and
-  `Zoned::now`) outside an injected `owt_time::Clock`, and an instant's zone-less date
-  or wall time (`OffsetDateTime::date`, `time`, `weekday`, `to_calendar_date`, chrono's
-  `date_naive`). A deliberate exception is `#[expect(clippy::disallowed_methods, reason
-  = "...")]` with why; `std::time::Instant` measures elapsed time.
+  refuses whatever turns an instant into a civil date or a wall time without a named
+  zone: the server's zone (`OffsetDateTime::now_local`, `UtcOffset::current_local_offset`,
+  chrono's `Local`, `Utc::today`, jiff's `Zoned::now`, `TimeZone::system`), an
+  instant's calendar fields in the offset it carries (`OffsetDateTime::date`, `time`,
+  `weekday`, `year`, `month`, `day`, `hour`, `to_calendar_date` and the rest, the same
+  on `UtcDateTime`, chrono's `date_naive`, `naive_utc`, `naive_local`), and a fixed
+  offset standing in for a zone (`to_offset`, `checked_to_offset`, chrono's
+  `with_timezone`). Instants are not restricted: `now_utc()`, `SystemTime::now()` and
+  SQL's `now()` stay for bookkeeping (a TTL, a token's expiry, `created_at`), and a
+  date taken from the OS clock (`now_utc().date()`) is caught at `.date()`; civil-date
+  logic takes the injected `owt_time::Clock`, so a test can stand on any day. A
+  deliberate exception is `#[expect(clippy::disallowed_methods, reason = "...")]` with
+  why. owt-time itself is the one crate exempt.
 - **`scripts/time-lint`** (`just time-lint`, part of `check`): SQL in the tracked
   `*.sql` and `*.rs` files that takes a date or a wall time from the session's zone
   (`current_date`, `localtimestamp`, `x::date` and `to_char(`/`extract(dow ...` without
@@ -8122,8 +8129,9 @@ by itself; the app's findings are fixed afterwards, on the ratchet.
   (create it if there is none; keep its own settings). The drift check refuses a
   missing entry. Mark each site clippy then reports with `#[expect(clippy::disallowed_methods,
   reason = "time baseline: <what it does>")]` (`just time-lint --update` again counts
-  them), or fix it on the spot: `owt_time::local_date(t, &zone)` for `t.date()`, an
-  injected `Arc<dyn owt_time::Clock>` for `now_utc()`.
+  them), or fix it on the spot: `owt_time::local_date(t, &zone)` for `t.date()`,
+  `owt_time::today(&clock, &zone)` with an injected `Arc<dyn owt_time::Clock>` for
+  `now_utc().date()`. `now_utc()` itself stays where it stamps an instant.
 - **Call `owt_test::time_columns::assert_time_columns(&pool, &[])`** in the migration
   test, naming a deliberate civil date-time column (`timestamp` beside its zone column)
   in the allow-list.

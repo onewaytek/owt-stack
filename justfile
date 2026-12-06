@@ -93,18 +93,32 @@ audit:
 # The deploy and environment scripts against a stand-in `oc`, the workflows' shell and
 # owt.just's `audit` against a stand-in `cargo`, time-lint against fixtures (bash, git,
 # just and awk only; no cluster, no network, no Rust), and js/owt-time.js under node
-# when node is there.
+# when node is there; each with an empty HOME and no git identity, as in CI.
 templates:
-    bash templates/openshift/apply-test.sh
-    bash templates/openshift/env-test.sh
-    bash scripts/bao-set-test.sh
-    bash scripts/deploy-pin-test.sh
-    bash scripts/housekeeping-test.sh
-    bash scripts/owt-audit-test.sh
-    bash scripts/rust-ci-test.sh
-    bash scripts/template-drift-test.sh
-    bash scripts/time-lint-test.sh
-    if command -v node >/dev/null; then TZ=America/Chicago node scripts/owt-time-js-test.mjs; else echo "templates: no node; js/owt-time.js untested" >&2; fi
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # As in CI's container: no home, no git identity (a commit without one fails), so a
+    # test that leans on the developer's setup fails here, not first in CI.
+    home=$(mktemp -d)
+    trap 'rm -rf "$home"' EXIT
+    bare() {
+        env -u EMAIL -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME \
+            -u GIT_COMMITTER_EMAIL HOME="$home" XDG_CONFIG_HOME="$home" GIT_CONFIG_NOSYSTEM=1 \
+            GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.useConfigOnly \
+            GIT_CONFIG_VALUE_0=true "$@"
+    }
+    for t in templates/openshift/apply-test.sh templates/openshift/env-test.sh \
+        scripts/bao-set-test.sh scripts/deploy-pin-test.sh scripts/housekeeping-test.sh \
+        scripts/owt-audit-test.sh scripts/rust-ci-test.sh scripts/template-drift-test.sh \
+        scripts/time-lint-test.sh; do
+        echo "bash $t"
+        bare bash "$t"
+    done
+    if command -v node >/dev/null; then
+        bare env TZ=America/Chicago node scripts/owt-time-js-test.mjs
+    else
+        echo "templates: no node; js/owt-time.js untested" >&2
+    fi
 
 # charts/owt-app renders what templates/openshift renders, fixture by fixture, and its
 # schema refuses what it must (needs oc, helm, yq and jq; no cluster, no Rust). Not in
@@ -118,14 +132,16 @@ chart *cases:
 # template, passes and refuses what commitlint does (scripts/pre-push-test.sh), uses no
 # syntax newer than bash 3.2 (macOS's /bin/bash), and has commitlint.config.mjs's header
 # limit; scripts/template-drift.sh and templates/time-lint keep to bash 3.2 too. The app
-# scaffolding's copies of owt-stack's own files (the toolchain pin, the audit ignores) are
-# those files, and every audit ignore names its crate (owt.just's `audit` applies it by that crate).
+# scaffolding's copies of owt-stack's own files (the toolchain pin, the audit ignores,
+# clippy.toml) are those files, and every audit ignore names its crate (owt.just's
+# `audit` applies it by that crate).
 ci-config:
     diff -u commitlint.config.mjs <(sed -n "/<<'JS'$/,/^ *JS$/p" .github/workflows/conventional-commits.yml | sed '1d;$d' | sed 's/^          //')
     bash scripts/renovate-test.sh
     diff -u .githooks/pre-push templates/githooks/pre-push
     diff -u rust-toolchain.toml templates/rust-toolchain.toml
     diff -u .cargo/audit.toml templates/owt-audit.toml
+    diff -u clippy.toml templates/clippy.toml
     ! grep -nE '^[[:space:]]*"RUSTSEC-[0-9]{4}-[0-9]{4}",[[:space:]]*(#[[:space:]]*)?$' .cargo/audit.toml
     bash scripts/pre-push-test.sh
     ! grep -nE ',,}|\^\^}|declare -[aAlu]*A|mapfile|readarray|\$\{[A-Za-z_]+@|\|&|&>>|coproc|;;&|;&$' .githooks/pre-push scripts/pre-push-test.sh scripts/template-drift.sh templates/time-lint scripts/time-lint-test.sh
