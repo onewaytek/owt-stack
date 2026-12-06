@@ -52,11 +52,16 @@ impl Calendar {
         self
     }
 
-    /// This calendar with the observed US federal holidays of `years` closed (see
-    /// [`us_federal_holidays`]).
+    /// This calendar with every observed US federal holiday that falls in `years`
+    /// closed (see [`us_federal_holidays`]), including 31 December of the last year
+    /// when it observes the next New Year's Day (a Saturday).
     #[must_use]
     pub fn with_us_federal_holidays(self, years: RangeInclusive<i32>) -> Self {
-        let observed = years.flat_map(us_federal_holidays).map(|h| h.observed);
+        let (first, last) = (*years.start(), *years.end());
+        let observed = (first..=last.saturating_add(1))
+            .flat_map(us_federal_holidays)
+            .map(|h| h.observed)
+            .filter(|d| (first..=last).contains(&d.year()));
         self.with_closures(observed)
     }
 
@@ -307,8 +312,14 @@ mod tests {
         );
         // 2028-01-01 is a Saturday: observed on Friday 2027-12-31.
         assert_eq!(us_federal_holidays(2028)[0].observed, date!(2027 - 12 - 31));
-        let cal = Calendar::weekdays().with_us_federal_holidays(2027..=2028);
+        let cal = Calendar::weekdays().with_us_federal_holidays(2027..=2027);
         assert!(!cal.is_business_day(date!(2027 - 12 - 31)));
         assert!(!cal.is_business_day(date!(2027 - 11 - 25)));
+        assert!(!cal.closures().iter().any(|d| d.year() != 2027));
+        // 2022-01-01 was a Saturday: observed on Friday 2021-12-31, which belongs to a
+        // 2021 calendar, not a 2022 one.
+        let cal = Calendar::weekdays().with_us_federal_holidays(2022..=2022);
+        assert!(cal.is_business_day(date!(2021 - 12 - 31)));
+        assert!(!cal.is_business_day(date!(2022 - 12 - 26)));
     }
 }
