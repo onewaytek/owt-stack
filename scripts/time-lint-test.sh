@@ -62,8 +62,9 @@ let w = "SELECT created_at::timestamp FROM a"; // naive-timestamp
 let z = "SELECT now()::date"; // time-lint: allow a fixture
 RS
 cp migrations/0001_init.sql target/ignored.sql
+# Tracked is staged: the lint reads `git ls-files`, so no commit (and no identity) is needed.
 git add -A
-git commit -q -m init
+cp migrations/0001_init.sql "$work/0001_init.sql.orig"
 
 out=$(bash scripts/time-lint 2>&1) && fail "no baseline: findings should fail"
 # Each marked line found once per marker, and nothing else.
@@ -86,7 +87,7 @@ bash scripts/time-lint >/dev/null 2>&1 || fail "at the baseline: should pass"
 echo 'SELECT current_date;' >>migrations/0001_init.sql
 out=$(bash scripts/time-lint 2>&1) && fail "over the baseline: should fail"
 printf '%s\n' "$out" | grep -q 'migrations/0001_init.sql has .* its baseline' || fail "over: no message: $out"
-git checkout -q migrations/0001_init.sql
+cp "$work/0001_init.sql.orig" migrations/0001_init.sql
 
 # A new file starts at zero.
 echo 'SELECT current_date;' >migrations/0002_more.sql
