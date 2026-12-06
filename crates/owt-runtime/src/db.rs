@@ -81,12 +81,14 @@ impl PoolConfig {
         })
     }
 
+    /// The pool's sizing, and every new connection's session zone set to UTC.
     fn options(&self) -> PgPoolOptions {
         PgPoolOptions::new()
             .max_connections(self.max)
             .min_connections(self.min)
             .acquire_timeout(self.acquire_timeout)
             .test_before_acquire(self.test_before_acquire)
+            .after_connect(|conn, _| Box::pin(pin_utc(conn)))
     }
 
     /// `opts` with this config's server-side limits as startup parameters, which win
@@ -123,6 +125,9 @@ impl PoolConfig {
     /// attempt. Each attempt also retries a refused connection within
     /// `acquire_timeout`, so the last can end that long after `patience`. Warns when
     /// the connection's TLS is not verified (see [`unverified_tls`]).
+    ///
+    /// Every connection's session zone is UTC (see [`assert_utc`]), and connecting
+    /// fails, without retrying, when a connection says otherwise.
     pub async fn connect_within(&self, url: &str, patience: Duration) -> sqlx::Result<PgPool> {
         let opts = self.limits(url.parse()?);
         warn_if_unverified(&opts);
@@ -130,7 +135,13 @@ impl PoolConfig {
         let mut wait = Duration::from_millis(500);
         loop {
             match self.options().connect_with(opts.clone()).await {
-                Ok(pool) => return Ok(pool),
+                Ok(pool) => {
+                    if let Err(e) = assert_utc(&pool).await {
+                        pool.close().await;
+                        return Err(e);
+                    }
+                    return Ok(pool);
+                }
                 Err(error)
                     if unreachable(&error) && tokio::time::Instant::now() + wait < deadline =>
                 {
@@ -144,7 +155,9 @@ impl PoolConfig {
     }
 
     /// A pool that connects on first use: startup survives a slow database. Warns
-    /// as [`PoolConfig::connect`] does.
+    /// as [`PoolConfig::connect`] does. Its connections' session zone is pinned to
+    /// UTC as well; nothing has connected yet to check it, so call [`assert_utc`]
+    /// once the database answers (a readiness check, the migrations).
     pub fn connect_lazy(&self, url: &str) -> sqlx::Result<PgPool> {
         let opts = self.limits(url.parse()?);
         warn_if_unverified(&opts);
@@ -158,6 +171,45 @@ impl PoolConfig {
     pub fn reserve_beside(&self, pool: &PgPool) -> PgPool {
         let opts = self.limits((*pool.connect_options()).clone());
         self.options().connect_lazy_with(opts)
+    }
+}
+
+/// Set a new connection's session zone to UTC.
+async fn pin_utc(conn: &mut sqlx::PgConnection) -> sqlx::Result<()> {
+    sqlx::query("SET TimeZone TO 'UTC'").execute(conn).await?;
+    Ok(())
+}
+
+/// Check that the session zone is UTC: an error naming the zone otherwise.
+///
+/// Every pool [`PoolConfig`] builds sets `TimeZone` to UTC on each new connection, on
+/// top of the `TimeZone=UTC` sqlx sends at startup (which wins over a URL's
+/// `options` and a role's or database's default), so the pin does not rest on a
+/// driver default; [`PoolConfig::connect`] runs this check before it returns the pool. With the session
+/// zone pinned, `current_date`, `now()::date`, `date_trunc('day', ts)` and a
+/// `timestamptz` printed as text are the UTC ones on every server, whatever its
+/// `timezone` setting, the role's or the database's; a civil date in another zone is
+/// always explicit (`ts AT TIME ZONE $zone`, or `owt_time::sql`). The check fails when
+/// something between the app and Postgres overrides the pin: a pooler that hands
+/// statements to sessions which never ran the `SET` (`PgBouncer` in transaction mode)
+/// would let those expressions follow the server's default zone instead.
+///
+/// # Errors
+/// The query fails, or the session zone is not `UTC` (`Etc/UTC` also passes).
+pub async fn assert_utc<'e, E: sqlx::PgExecutor<'e>>(executor: E) -> sqlx::Result<()> {
+    let zone: String = sqlx::query_scalar("SHOW TimeZone")
+        .fetch_one(executor)
+        .await?;
+    if matches!(zone.as_str(), "UTC" | "Etc/UTC") {
+        Ok(())
+    } else {
+        Err(sqlx::Error::Configuration(
+            format!(
+                "the database session's TimeZone is {zone:?}, not UTC: something overrides \
+                 the pool's `SET TimeZone TO 'UTC'`, and the session's date would follow it"
+            )
+            .into(),
+        ))
     }
 }
 

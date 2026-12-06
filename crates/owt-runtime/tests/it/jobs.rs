@@ -202,7 +202,7 @@ async fn a_panicking_singleton_releases_its_lock() {
     let shutdown = CancellationToken::new();
     let (bad, good) = (Jobs::new(shutdown.clone()), Jobs::new(shutdown.clone()));
     let every = Every::new(Duration::from_millis(30)).jitter(Duration::ZERO);
-    bad.singleton("panics", every, pool.clone(), id, || async {
+    bad.singleton("panics", every.clone(), pool.clone(), id, || async {
         panic!("boom")
     });
     let good_runs = Arc::new(AtomicUsize::new(0));
@@ -246,7 +246,7 @@ async fn a_panic_building_a_singleton_run_does_not_leak_its_lock() {
     let every = Every::new(Duration::from_millis(30)).jitter(Duration::ZERO);
     let bad_ticks = Arc::new(AtomicUsize::new(0));
     let b = bad_ticks.clone();
-    bad.singleton("brittle", every, pool.clone(), id, move || {
+    bad.singleton("brittle", every.clone(), pool.clone(), id, move || {
         let n = b.fetch_add(1, SeqCst);
         assert!(n == usize::MAX, "building the run panics, lock in hand");
         async { Ok(()) }
@@ -346,7 +346,7 @@ mod leases {
             let r = ran.clone();
             jobs.leased(
                 "clock",
-                every,
+                every.clone(),
                 Leases::new(conn.clone(), who, &p).unwrap(),
                 "clock",
                 ttl,
@@ -670,14 +670,15 @@ async fn an_aligned_singleton_runs_at_boundaries_one_replica_at_a_time() {
     let replicas: Vec<Jobs> = (0..2).map(|_| Jobs::new(shutdown.clone())).collect();
     for jobs in &replicas {
         let (a, m, b) = (active.clone(), most.clone(), boundaries.clone());
-        jobs.singleton("aligned", every, pool.clone(), id, move || {
-            let (a, m, b) = (a.clone(), m.clone(), b.clone());
+        let key = every.clone();
+        jobs.singleton("aligned", every.clone(), pool.clone(), id, move || {
+            let (a, m, b, key) = (a.clone(), m.clone(), b.clone(), key.clone());
             async move {
                 let now = a.fetch_add(1, SeqCst) + 1;
                 m.fetch_max(now, SeqCst);
                 b.lock()
                     .unwrap()
-                    .push(every.latest_boundary(std::time::SystemTime::now()));
+                    .push(key.latest_boundary(std::time::SystemTime::now()));
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 a.fetch_sub(1, SeqCst);
                 Ok(())

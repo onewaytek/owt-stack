@@ -3398,6 +3398,7 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
+ "owt-time",
  "proptest",
  "rand 0.10.4",
  "redis",

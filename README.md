@@ -6,7 +6,7 @@ Rust, Axum, SQLx on Postgres, Redis, Askama, htmx and Tailwind, deployed to Open
 | Crate | What an app gets |
 |---|---|
 | `owt-web` | the handler error type and its HTTP mapping; tokenless cross-origin protection; typed sessions sealed in an encrypted cookie; flash messages; the request as page chrome reads it; htmx fragments at their own URLs; fingerprinted static URLs; `Cache-Control` as a typed policy; security headers and a nonce-based content security policy; a response deadline and body cap; safe `?next=` redirects and http(s)-only links people supply; preference cookies (an allowed set, `Secure`, apart from the session's); the client's address behind proxies; htmx extractors (re-exported `axum-htmx`); SSE framing; pager and text helpers; shared page components (alerts, form fields, pagination, an error body) styled by semantic tokens |
-| `owt-runtime` | configuration from the environment; logging (JSON in production) and OTLP export (feature `otel`); Prometheus (feature `metrics`, default); a Redis read-through cache that never fails a request (feature `redis`); background jobs on every replica, on one at a time or on a Redis lease's holder (feature `redis`); the Postgres pool, migrations under an advisory lock, and the database's clock for outcome-deciding comparisons; serving with graceful shutdown |
+| `owt-runtime` | configuration from the environment; logging (JSON in production) and OTLP export (feature `otel`); Prometheus (feature `metrics`, default); a Redis read-through cache that never fails a request (feature `redis`); background jobs on every replica, on one at a time or on a Redis lease's holder (feature `redis`), at UTC boundaries or a local hour, on an injectable `owt_time::Clock`; the Postgres pool with every session pinned to UTC, migrations under an advisory lock, and the database's clock for outcome-deciding comparisons; serving with graceful shutdown |
 | `owt-auth` | sign-in throttling by address and account; a guard for anonymous forms (honeypot, Turnstile, a budget per address); Argon2id hashing off the runtime with bounded concurrency and a decoy check for unknown accounts; OAuth 2 sign-in with PKCE (Google, Discord, Twitch, any OIDC); JWT bearer verification against a JWKS |
 | `owt-accounts` | the `accounts` table and its migration; create and authenticate (decoy check, rehash, username or email); sessions revoked by epoch (sign out everywhere, password change, deactivation); the `Signed`, `Staff` and `Maybe` extractors over one load per request; provider identities linked to accounts; local and system accounts an app reaches by a key of its own, with no password; one-time sign-in links, and the addresses an account has proven by one (`confirmed_emails`); roles (user, staff, and the app's own, with the `Holds<R>` extractor); the staff accounts admin; the operator's account commands as a clap subcommand (feature `cli`); sign-in with a provider (routes, configuration, buttons, connections) |
 | `owt-crypt` | envelope field encryption: XChaCha20-Poly1305 field seals under data keys per tenant wrapped by a KEK, ciphertexts bound to their table, column and row, key versions with rotation, re-encryption and rewrap jobs, HMAC blind indexes for equality search, zeroized keys; a local KEK for development and staging, and a YubiHSM 2 KEK (feature `yubihsm`) |
@@ -255,6 +255,16 @@ does not verify fails at once. Each attempt also waits out `acquire_timeout` (5 
 for a refused connection, so the worst case is a little over a minute, inside the
 template's five-minute startup probe. `connect_within(url, patience)` sets another
 bound (`Duration::ZERO` tries once).
+
+Every connection's session `TimeZone` is UTC: the pool runs `SET TimeZone TO 'UTC'`
+on each new connection (sqlx also asks for UTC at startup), and `connect` fails,
+without retrying, when `SHOW TimeZone` on a connection says anything else
+(`db::assert_utc`, which a `connect_lazy` pool calls once the database answers). So
+`current_date`, `now()::date` and a `timestamptz` cast to text are the UTC ones on every
+server, whatever its or the role's `timezone`; a local date is always explicit (see
+"Time and dates"). A pooler that sends statements to sessions that never ran the `SET`
+(`PgBouncer` in transaction mode) fails that check at start-up instead of shifting
+dates by the server's zone.
 
 `PoolConfig` also bounds what one request can hold. `acquire_timeout` is 5 s, so a
 saturated pool fails a request in seconds instead of holding it to the request
@@ -5135,7 +5145,8 @@ assert_eq!(calendar.add_business_days(date!(2027 - 07 - 02), 1), date!(2027 - 07
 | `fmt::minute(t, &zone)`, `fmt::date(d)`, `fmt::rfc3339(t)` | `2027-03-14 3:05 PM CDT`, `2027-03-14`, `2027-03-14T20:05:00.000000Z` |
 
 **In SQL.** Compute "today" in Rust and bind it; never use `CURRENT_DATE`, `ts::date`
-or two-argument `date_trunc`, which read the session's `TimeZone`. `owt_time::sql`
+or two-argument `date_trunc`, which read the session's `TimeZone` (UTC on an owt-runtime
+pool, so they give the UTC date, which is the wrong one for most owners). `owt_time::sql`
 writes the canonical fragments from SQL expressions (a placeholder or a column, never
 user input), for a statement that spans owners in several zones or filters by local
 day:
@@ -5358,6 +5369,7 @@ already done:
 ```rust,no_run
 use std::time::{Duration, SystemTime};
 use owt_runtime::jobs::{CancellationToken, Every, Jobs};
+use owt_time::Clock;
 
 # async fn demo(pool: sqlx::PgPool) {
 const HOUR: Duration = Duration::from_hours(1);
@@ -5366,11 +5378,12 @@ let jobs = Jobs::new(CancellationToken::new());
 
 // Each Monday at 03:00 UTC, once, whichever replica gets there first.
 let weekly = Every::aligned(7 * DAY, 4 * DAY + 3 * HOUR);
-let p = pool.clone();
+let (p, key, clock) = (pool.clone(), weekly.clone(), jobs.clock().clone());
 jobs.singleton("close_week", weekly, pool.clone(), 7_210_002, move || {
-    let p = p.clone();
+    let (p, key, clock) = (p.clone(), key.clone(), clock.clone());
     async move {
-        let Some(week) = weekly.latest_boundary(SystemTime::now()) else { return Ok(()) };
+        let now = SystemTime::from(clock.now());
+        let Some(week) = key.latest_boundary(now) else { return Ok(()) };
         let week = week.duration_since(SystemTime::UNIX_EPOCH)?.as_secs() as i64;
         let mut tx = p.begin().await?;
         let fresh = sqlx::query("INSERT INTO closed_weeks (starts) VALUES (to_timestamp($1)) ON CONFLICT DO NOTHING")
@@ -5385,6 +5398,47 @@ jobs.singleton("close_week", weekly, pool.clone(), 7_210_002, move || {
         Ok(())
     }
 });
+# }
+```
+
+**At a local hour.** `Every::daily_at(time, zone)` runs each day at a wall time in an
+`owt_time::Zone`, following daylight saving time, where `aligned` boundaries are UTC.
+The 23- and 25-hour days each run once: a time the clocks skip runs at the instant it
+would have been (02:30 on the spring day in Chicago runs at 03:30 CDT), and a time the
+clocks repeat runs at its first occurrence only (01:30 CDT, not 01:30 CST again). The
+rest is as for `aligned`: jitter after the boundary (up to 10 seconds), missed
+boundaries skipped, `latest_boundary` as the key of the day's work.
+
+**The clock.** Boundaries are read from `Jobs::clock()`, an `Arc<dyn owt_time::Clock>`:
+`SystemClock` unless `Jobs::with_clock` sets another. Give it the clock the app state
+holds, and hand that clock to any task that derives a date (the day it closes, a
+deadline it checks), so a test that moves an `owt_test::clock::ManualClock` moves the
+schedule and the task together. An aligned or daily wait reads the clock at least once
+a minute, so a test that sets the clock past a boundary sees the run within a minute of
+tokio's time (at once under `start_paused`). Bookkeeping instants stay on the
+database's clock: queue timing, `DEFAULT now()` stamps, `db::now`.
+
+```rust,no_run
+use std::sync::Arc;
+use owt_runtime::jobs::{CancellationToken, Every, Jobs};
+use owt_time::{Clock, SystemClock, Zone};
+
+# fn demo() -> anyhow::Result<()> {
+let clock: Arc<dyn Clock> = Arc::new(SystemClock); // a ManualClock in tests
+let jobs = Jobs::new(CancellationToken::new()).with_clock(clock.clone());
+let chicago: Zone = "America/Chicago".parse()?;
+let at_two = time::Time::from_hms(2, 0, 0)?;
+let c = clock.clone();
+let z = chicago.clone();
+jobs.every_replica("reminders", Every::daily_at(at_two, chicago), move || {
+    let today = owt_time::today(&c, &z);
+    async move {
+        // ... send the reminders due `today`, idempotently.
+        let _ = today;
+        Ok(())
+    }
+});
+# Ok(())
 # }
 ```
 
@@ -8157,6 +8211,16 @@ by itself; the app's findings are fixed afterwards, on the ratchet.
   `time_tag` and serves `js/owt-time.js` from the npm package ("Text in pages").
 - Then fix the findings in the app's own pull requests, lowering the baseline as they
   go, and delete `.time-lint-baseline` in the last one so every finding fails.
+- **`owt_runtime::jobs::Every` is `Clone`, not `Copy`**: an `Every::daily_at` schedule
+  holds its `Zone`. A schedule used twice (two registrations, or a task that keys on
+  `latest_boundary`) is cloned: `jobs.singleton("x", every.clone(), ..)`, and a task
+  closure captures its own clone.
+- **The jobs read an injectable clock**: `Jobs::with_clock(Arc<dyn owt_time::Clock>)`,
+  `SystemClock` by default. Pass the app state's clock, and in a task call
+  `latest_boundary(SystemTime::from(clock.now()))` rather than `SystemTime::now()`.
+- **Every pooled connection is pinned to `TimeZone=UTC`**, checked at `connect`. A
+  query that relied on a non-UTC server or role `timezone` for `current_date` or
+  `::date` now gets the UTC date; give it the zone explicitly (`owt_time::sql`).
 
 ## Upgrading from 0.16.1
 

@@ -415,3 +415,54 @@ async fn a_no_transaction_migration_waits_for_its_lock() {
     assert_eq!(dirty, 0);
     drop_fixture(admin, pool, &name, &dir).await;
 }
+
+/// `DATABASE_URL` asking for Chicago as the session zone at startup, as a URL's
+/// `options` would; `None` without `DATABASE_URL`.
+fn chicago_url() -> Option<String> {
+    let mut url = url::Url::parse(&owt_runtime::env::var("DATABASE_URL")?).unwrap();
+    url.query_pairs_mut()
+        .append_pair("options", "-c TimeZone=America/Chicago");
+    Some(url.into())
+}
+
+/// Every pooled connection's session zone is UTC, so `current_date` is the UTC date;
+/// a session whose zone was changed fails the check, naming the zone.
+#[tokio::test]
+async fn every_pooled_connection_is_pinned_to_utc() {
+    let Some(url) = chicago_url() else {
+        return;
+    };
+    let mut raw = sqlx::PgConnection::connect(&url).await.unwrap();
+    sqlx::query("SET TimeZone TO 'America/Chicago'")
+        .execute(&mut raw)
+        .await
+        .unwrap();
+    let error = owt_runtime::db::assert_utc(&mut raw).await.unwrap_err();
+    assert!(error.to_string().contains("America/Chicago"), "{error}");
+    raw.close().await.unwrap();
+
+    let config = owt_runtime::db::PoolConfig {
+        max: 2,
+        min: 2,
+        ..Default::default()
+    };
+    for pool in [
+        config.connect(&url).await.unwrap(),
+        config.connect_lazy(&url).unwrap(),
+    ] {
+        let mut held = Vec::new();
+        for _ in 0..2 {
+            let mut conn = pool.acquire().await.unwrap();
+            owt_runtime::db::assert_utc(&mut *conn).await.unwrap();
+            let utc_date: bool =
+                sqlx::query_scalar("SELECT current_date = (now() AT TIME ZONE 'UTC')::date") // time-lint: allow checks the UTC pin itself
+                    .fetch_one(&mut *conn)
+                    .await
+                    .unwrap();
+            assert!(utc_date);
+            held.push(conn);
+        }
+        drop(held);
+        pool.close().await;
+    }
+}
