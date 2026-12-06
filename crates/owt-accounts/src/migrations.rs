@@ -580,8 +580,12 @@ pub async fn complete(pool: &sqlx::PgPool) -> sqlx::Result<Completed> {
             }
             "sign_in_links_lifetime" => {
                 sqlx::query(
-                    "UPDATE sign_in_links SET expires_at = created_at + interval '30 days'
-                     WHERE expires_at > created_at + interval '30 days'",
+                    // The repair restates 0003's CHECK word for word, so the rows it
+                    // leaves pass that CHECK under whatever zone the session has.
+                    "UPDATE sign_in_links
+                     SET expires_at = created_at + interval '30 days' -- time-lint: allow 0003's CHECK
+                     WHERE expires_at > created_at + interval '30 days' -- time-lint: allow 0003's CHECK
+                     ",
                 )
                 .execute(pool)
                 .await?;

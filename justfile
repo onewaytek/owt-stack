@@ -23,7 +23,8 @@ fmt:
 
 # templates/time-lint over owt-stack itself, against .time-lint-baseline: owt-time's
 # own SQL fragments and tests, and owt-test's column check, name what the lint looks
-# for; the rest is owt-stack's to fix (the count may only fall).
+# for, and owt-accounts' applied migration 0003 cannot change; nothing else may enter
+# it (the count may only fall).
 time-lint *args:
     bash templates/time-lint {{ args }}
 

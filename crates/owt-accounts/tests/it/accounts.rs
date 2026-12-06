@@ -5368,7 +5368,7 @@ async fn the_schema_refuses_rows_the_library_would_misread() {
     refused("UPDATE accounts SET email = '@example.com' WHERE id = $1").await;
     refused(
         "INSERT INTO sign_in_links (token_sha256, account_id, expires_at)
-         VALUES (sha256('x'), $1, now() + interval '31 days')",
+         VALUES (sha256('x'), $1, now() + interval '744 hours')",
     )
     .await;
     refused(
@@ -5454,8 +5454,8 @@ async fn existing_rows_come_through_the_constraints_migration() {
         .unwrap();
     sqlx::query(
         "INSERT INTO sign_in_links (token_sha256, account_id, expires_at) VALUES
-            (sha256('t'), 1, now() + interval '100 years'),
-            ('\\x010203', 1, now() + interval '1 day')",
+            (sha256('t'), 1, now() + interval '876000 hours'),
+            ('\\x010203', 1, now() + interval '24 hours')",
     )
     .execute(&pool)
     .await
@@ -5543,7 +5543,7 @@ async fn existing_rows_come_through_the_constraints_migration() {
     assert_eq!(epoch, 0);
     assert_eq!(identities::list(&pool, 1).await.unwrap().len(), 1);
     let links: Vec<bool> = sqlx::query_scalar(
-        "SELECT expires_at <= created_at + interval '30 days' FROM sign_in_links",
+        "SELECT expires_at <= created_at + interval '30 days' FROM sign_in_links", // time-lint: allow 0003's CHECK
     )
     .fetch_all(&pool)
     .await
@@ -5809,11 +5809,13 @@ async fn an_apps_own_accounts_table_is_named_until_renamed() {
 
 /// When the account last signed in, from the table.
 async fn last_sign_in(db: &Db, id: i64) -> Option<String> {
-    sqlx::query_scalar("SELECT to_char(last_sign_in, 'YYYY-MM-DD') FROM accounts WHERE id = $1")
-        .bind(id)
-        .fetch_one(&db.pool)
-        .await
-        .unwrap()
+    sqlx::query_scalar(
+        "SELECT to_char(last_sign_in AT TIME ZONE 'UTC', 'YYYY-MM-DD') FROM accounts WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap()
 }
 
 #[derive(serde::Deserialize)]

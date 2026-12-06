@@ -115,6 +115,11 @@ const CLEANUP_LIMIT: Duration = Duration::from_secs(30);
 /// before ending their sessions, out of its [`CLEANUP_LIMIT`].
 const POOL_CLOSE_LIMIT: Duration = Duration::from_secs(5);
 
+/// How often, and how many times, a drop checks that the sessions it ended have
+/// exited before it drops the schema (5 seconds in all).
+const EXIT_POLL: Duration = Duration::from_millis(100);
+const EXIT_POLLS: u32 = 50;
+
 static SEQUENCE: AtomicU32 = AtomicU32::new(0);
 
 /// The checkouts whose leaked schemas and copies this process has swept.
@@ -222,6 +227,22 @@ async fn drop_schema(conn: &mut PgConnection, name: &str) -> Result<(), sqlx::Er
     .bind(name)
     .execute(&mut *conn)
     .await?;
+    // Termination is a signal: an ended backend holds its locks until it has rolled
+    // back and exited, which on a loaded server takes a while. The drop waits for
+    // them to go rather than spending its `lock_timeout` on them.
+    for _ in 0..EXIT_POLLS {
+        let left: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE application_name = $1 AND pid <> pg_backend_pid()",
+        )
+        .bind(name)
+        .fetch_one(&mut *conn)
+        .await?;
+        if left == 0 {
+            break;
+        }
+        tokio::time::sleep(EXIT_POLL).await;
+    }
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "DROP SCHEMA IF EXISTS {name} CASCADE"
     )))
@@ -272,16 +293,44 @@ async fn drop_database(conn: &mut PgConnection, name: &str) -> Result<(), sqlx::
     .map(drop)
 }
 
-/// Drop the schema `name`, or the database when `database`, within `limit`.
+/// Whether `e` is a statement that gave up waiting: on a lock (`55P03`, from
+/// `lock_timeout`) or on the clock (`57014`, from `statement_timeout`).
+fn gave_up(e: &sqlx::Error) -> bool {
+    matches!(sqlstate(e).as_deref(), Some("55P03" | "57014"))
+}
+
+/// One attempt at dropping the schema `name`, or the database when `database`, on a
+/// connection of its own.
+async fn drop_once(
+    admin: &PgConnectOptions,
+    name: &str,
+    database: bool,
+) -> Result<(), sqlx::Error> {
+    let mut conn = control(admin).await?;
+    if database {
+        drop_database(&mut conn, name).await?;
+    } else {
+        drop_schema(&mut conn, name).await?;
+    }
+    conn.close().await
+}
+
+/// Drop the schema `name`, or the database when `database`, within `limit`. An
+/// attempt that gives up on a lock or its statement timeout (a loaded server: a
+/// backend still exiting, a checkpoint) is retried on a fresh connection, after a
+/// growing pause, until `limit` runs out.
 async fn clean_up(admin: &PgConnectOptions, name: &str, database: bool, limit: Duration) {
     let run = async {
-        let mut conn = control(admin).await?;
-        if database {
-            drop_database(&mut conn, name).await?;
-        } else {
-            drop_schema(&mut conn, name).await?;
+        let mut pause = Duration::from_millis(200);
+        loop {
+            match drop_once(admin, name, database).await {
+                Err(e) if gave_up(&e) => {
+                    tokio::time::sleep(pause).await;
+                    pause = (pause * 2).min(Duration::from_secs(2));
+                }
+                other => return other,
+            }
         }
-        conn.close().await
     };
     match tokio::time::timeout(limit, run).await {
         Ok(Ok(())) => {}
@@ -1774,10 +1823,11 @@ mod tests {
         let mut conn = PgConnection::connect_with(&admin).await.unwrap();
         for task in tasks {
             let name = task.await.unwrap();
-            // The drop runs on a thread of its own, within `CLEANUP_LIMIT`; on a
-            // loaded server each `DROP DATABASE` waits for a checkpoint.
+            // The drop runs on a thread of its own, within `CLEANUP_LIMIT` of the
+            // close; on a loaded server each `DROP DATABASE` waits for a checkpoint.
+            // The wait covers the whole limit plus the thread's start.
             let mut gone = false;
-            for _ in 0..CLEANUP_LIMIT.as_millis() / 100 {
+            for _ in 0..(CLEANUP_LIMIT + Duration::from_secs(5)).as_millis() / 100 {
                 gone = !database_exists(&mut conn, &name).await.unwrap();
                 if gone {
                     break;

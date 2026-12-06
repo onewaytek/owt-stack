@@ -635,7 +635,7 @@ async fn identities_linked_before_0010_keep_their_verified_emails() {
            (1, 'twitch', 't2', '{\"email\": null}'),
            (1, 'google', 'g3', '{\"email\": \"\", \"email_verified\": true}');
          INSERT INTO sign_in_links (token_sha256, account_id, expires_at, reason, used_at, used_from)
-         VALUES (sha256('t'), 1, now() + interval '1 day', 'emailed sign-in', now(), '203.0.113.9');",
+         VALUES (sha256('t'), 1, now() + interval '24 hours', 'emailed sign-in', now(), '203.0.113.9');",
     )
     .execute(&db.pool)
     .await
