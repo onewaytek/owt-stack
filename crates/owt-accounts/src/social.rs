@@ -1175,6 +1175,18 @@ async fn start<T: Social + SessionData>(
     Ok((CachePolicy::no_store(), Redirect::to(&url)).into_response())
 }
 
+impl Started {
+    /// Still awaited at `now` in the session `current`: neither lapsed nor begun in
+    /// another session (before a sign-in or sign-out on this browser), which would be
+    /// a sign-in nobody here is waiting for.
+    fn awaited(&self, now: u64, current: &str) -> bool {
+        now.saturating_sub(self.at) <= PENDING_FOR.as_secs()
+            && self.at <= now.saturating_add(60)
+            && !self.session.is_empty()
+            && self.session == current
+    }
+}
+
 /// The session began (signed in: signing in starts a new one) within `window` of `now`.
 fn signed_in_within<T: SessionData>(session: &Session<T>, window: Duration, now: u64) -> bool {
     session
@@ -1232,16 +1244,8 @@ async fn callback<T: Social + SessionData>(
         d.set_started(None);
         s
     });
-    // Lapsed, or begun in another session (before a sign-in or sign-out on this
-    // browser): a sign-in nobody here is waiting for.
     let current = session.id().unwrap_or_default();
-    let now = this.now();
-    let Some(started) = started.filter(|s| {
-        now.saturating_sub(s.at) <= PENDING_FOR.as_secs()
-            && s.at <= now.saturating_add(60)
-            && !s.session.is_empty()
-            && s.session == current
-    }) else {
+    let Some(started) = started.filter(|s| s.awaited(this.now(), &current)) else {
         return Ok(landing(&inner.sign_in_page, "expired"));
     };
     let back = if started.connect.is_some() {
