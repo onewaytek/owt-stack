@@ -5802,6 +5802,18 @@ A workflow caller's app-specific values (the database, the binary, a cron minute
 app's own) sit on lines ending in `# owt:app`, and an input of the app's own is added
 the same way; everything else, comments included, is the template's.
 
+**Concurrency groups:** the callers cancel what a newer run supersedes and queue what
+must finish. `pr.yml` groups its checks and commit lint by pull request number with
+`cancel-in-progress: true`, so a newer push cancels the older run (the rc promotion keeps
+the queued `promote-rc` group, which never cancels); `housekeeping.yml` groups its artifact
+cleanup by branch and cancels (the six-hourly sweep catches a cleanup skipped), cancels a
+pull request's ghcr dry run, and queues a scheduled prune and `ghcr-delete`; `release.yml`,
+`rc-nightly.yml`, `image.yml` and `requeue-rc.yml` queue and never cancel, so no half-published
+image or tag results. owt-stack's own `ci.yml` and `chart.yml` cancel a superseded pull
+request run and queue main's; `again` runs in the same run as `ci`, so a group never
+cancels it. The groups are verbatim template lines, not `# owt:app` ones; an app gets them
+by re-vendoring at its next owt-stack bump, and `scripts/template-drift-test.sh` asserts them.
+
 **Cron slots:** the templates' schedules (`release.yml` `30 0`, `rc-nightly.yml`
 `45 1`, `requeue-rc.yml` `23 7,19`, `housekeeping.yml` `41 */6` and `17 5 * * 1`) are
 one app's slot, not a default to keep: every app that keeps them starts its jobs in the
