@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.1](https://github.com/onewaytek/owt-stack/compare/v0.17.0...v0.17.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **time-lint:** count clippy-baseline attributes that rustfmt wraps ([#433](https://github.com/onewaytek/owt-stack/issues/433)) ([7e40757](https://github.com/onewaytek/owt-stack/commit/7e4075723814cf26e6fa94743f0a043e91bfb0cb))
+
 ## [0.17.0](https://github.com/onewaytek/owt-stack/compare/v0.16.5...v0.17.0) (2026-12-06)
 
 
