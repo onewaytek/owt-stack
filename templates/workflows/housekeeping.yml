@@ -26,15 +26,22 @@ on:
 permissions: {}
 
 jobs:
+  # A finished run's cleanup is idempotent and the six-hourly sweep catches any run it
+  # skips, so a newer cleanup of one branch replaces a queued or running one (the
+  # workflow_run events of one push arrive together, and the runners are few).
   artifacts:
     if: github.event_name == 'workflow_run' || contains(github.event.schedule, '*/6')
+    concurrency: {group: "housekeeping-artifacts-${{ github.event.workflow_run.head_branch || github.ref_name }}", cancel-in-progress: true}
     permissions:
       actions: write
     uses: onewaytek/owt-stack/.github/workflows/actions-cleanup.yml@PIN # vX.Y.Z
     with:
       run-id: ${{ github.event.workflow_run.id || '' }}
 
+  # A pull request's dry run yields to its next push; a scheduled or dispatched prune
+  # is queued, never cancelled partway.
   ghcr:
+    concurrency: {group: "housekeeping-ghcr-${{ github.ref }}", cancel-in-progress: "${{ github.event_name == 'pull_request' }}"}
     if: >-
       (github.event_name == 'workflow_dispatch' && !inputs.delete)
       || endsWith(github.event.schedule, '* * 1')
@@ -47,7 +54,9 @@ jobs:
       DEPLOY_APP_CLIENT_ID: ${{ secrets.DEPLOY_APP_CLIENT_ID }}
       DEPLOY_APP_KEY: ${{ secrets.DEPLOY_APP_KEY }}
 
+  # Deletes versions: queued, never cancelled partway.
   ghcr-delete:
+    concurrency: {group: housekeeping-ghcr-delete, cancel-in-progress: false}
     if: github.event_name == 'workflow_dispatch' && inputs.delete
     permissions:
       contents: read

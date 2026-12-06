@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# A pull request's newer push cancels its older run; main's runs queue, none cancelled
+# (the newest waiting replaces an older waiting one).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   ci:
     uses: ./.github/workflows/rust-ci.yml

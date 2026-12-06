@@ -179,6 +179,30 @@ else
     fails=$((fails + 1))
 fi
 
+# Concurrency groups: a duplicate or superseded run cancels itself where cancelling is
+# safe (each caller's group, and whether it cancels, is asserted), and the callers that
+# release, publish or delete queue instead.
+groups() {
+    local f=$1 want=$2 got
+    got=$(grep -c "concurrency:.*cancel-in-progress: $want" "$here/templates/workflows/$f" || true)
+    if [ "$got" -ge 1 ]; then echo "ok   $f has a cancel-in-progress: $want group"
+    else echo "FAIL $f: no concurrency group with cancel-in-progress: $want"; fails=$((fails + 1)); fi
+}
+groups pr.yml true; groups pr.yml false
+groups housekeeping.yml true; groups housekeeping.yml false
+groups release.yml false; groups rc-nightly.yml false; groups image.yml false
+groups requeue-rc.yml false
+# The rc promotion and the release never share a cancelling group.
+if grep -E 'concurrency:.*(promote-rc|release-).*cancel-in-progress: true' "$here"/templates/workflows/*.yml >/dev/null; then
+    echo "FAIL a release or rc group cancels in progress"; fails=$((fails + 1))
+else echo "ok   release and rc groups never cancel"; fi
+# owt-stack's own ci.yml: its `again` job shares the run's group, so it cannot cancel
+# itself, and only pull request runs cancel.
+if grep -q '^concurrency:' "$here/.github/workflows/ci.yml" \
+    && grep -q "cancel-in-progress: \${{ github.event_name == 'pull_request' }}" "$here/.github/workflows/ci.yml"; then
+    echo "ok   ci.yml cancels superseded pull request runs only"
+else echo "FAIL ci.yml's concurrency group"; fails=$((fails + 1)); fi
+
 # A bare `just` in an app lists the recipes: owt.just's `default`, not the first recipe
 # of the importing justfile.
 fresh; cp "$here/templates/justfile" "$work/app/justfile"; printf 'deploy:\n    echo deployed\n' >>"$work/app/justfile"

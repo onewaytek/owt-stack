@@ -14,6 +14,12 @@ on:
 permissions:
   contents: read
 
+# A pull request's newer push cancels its older run; main's runs queue, none cancelled
+# (the newest waiting replaces an older waiting one).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   render-equivalence:
     runs-on: ubuntu-24.04
