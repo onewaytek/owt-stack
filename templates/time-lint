@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# time-lint: SQL that takes a date or a wall time from the session's zone, or stores a
+# time without one (the README's "Time and dates"). Vendored verbatim from owt-stack's
+# templates/time-lint as scripts/time-lint at the release the app pins; the template
+# drift check compares it. Change it in owt-stack, never here.
+#
+#   scripts/time-lint            check (owt.just's `time-lint`, part of `check`)
+#   scripts/time-lint --update   write .time-lint-baseline from what it finds now
+#
+# It reads the tracked *.sql and *.rs files (outside target/) line by line, case
+# folded, and reports each line that matches a rule:
+#
+#   session-date     current_date, current_time, localtime, localtimestamp
+#   timetz           timetz, time with time zone
+#   naive-timestamp  timestamp without time zone; in *.sql a bare `timestamp` type; a
+#                    `::timestamp` cast (in *.rs as date-cast)
+#   date-cast        `::date` of an expression (not `$1::date` or a literal) with no AT
+#                    TIME ZONE on the line (in *.rs case-sensitive, not followed by `(`
+#                    or `:`, and not on a `use` line)
+#   date-trunc       two-argument date_trunc('unit', x): the session zone's boundaries
+#   extract          extract(dow|hour|day|...) (not epoch) or to_char( with no AT TIME
+#                    ZONE on the line
+#   day-interval     + or - interval 'N day|week|month|year' with no AT TIME ZONE on the
+#                    line: calendar arithmetic in the session zone
+#   clippy-baseline  in *.rs, a clippy::disallowed_methods expect or allow whose reason
+#                    starts "time baseline": a site the app's adoption marked, not fixed
+#
+# Not checked: a comment line (`--` in *.sql, `//` in *.rs), the rest of a *.sql line
+# after `--`, and a line carrying `time-lint: allow <reason>` (in a comment on that
+# line). A grep lint is a heuristic; clippy's disallowed-methods (templates/clippy.toml)
+# and owt_test::time_columns::assert_time_columns are the hard checks.
+#
+# The ratchet: .time-lint-baseline, at the repository's root, holds `<count> <path>`
+# lines, the findings a file had when the app adopted the lint. A file with more
+# findings than its line fails, and so does one with fewer (lower the line: `--update`),
+# so the count can only fall. Without the file every finding fails, which is where each
+# app ends (delete it once `--update` leaves it empty; `--update` removes it then).
+# A migration that is already applied keeps its line for good, and a new file starts
+# at zero.
+#
+# Bash 3.2 (macOS's), git, awk, sort.
+set -euo pipefail
+
+mode=check
+case "${1:-}" in
+    "") ;;
+    --update) mode=update ;;
+    *) echo "usage: scripts/time-lint [--update]" >&2; exit 2 ;;
+esac
+
+baseline=.time-lint-baseline
+if [ -e .git ]; then
+    files=$(git -c safe.directory="$PWD" ls-files '*.sql' '*.rs' | grep -v '^target/' || true)
+else
+    files=$(find . \( -name '*.sql' -o -name '*.rs' \) -not -path '*/target/*' -not -path '*/.git/*' | sed 's|^\./||' | sort)
+fi
+
+# "<path>:<line>: <rule>: <text>" per finding.
+findings() {
+    [ -n "$files" ] || return 0
+    printf '%s\n' "$files" | while IFS= read -r f; do [ -f "$f" ] && printf '%s\n' "$f"; done |
+        tr '\n' '\0' | xargs -0 awk '
+        function w(s) { return "(^|[^a-z0-9_])" s "([^a-z0-9_]|$)" }
+        function hit(rule) { printf "%s:%d: %s: %s\n", FILENAME, FNR, rule, raw }
+        BEGIN {
+            session = w("(current_date|current_time|localtime|localtimestamp)")
+            timetz = w("(timetz|time with time zone)")
+            units = "(dow|isodow|doy|hour|minute|day|week|month|quarter|year|isoyear)"
+        }
+        {
+            raw = $0
+            l = tolower($0)
+            if (l ~ /time-lint: allow/) next
+            sql = (FILENAME ~ /\.sql$/)
+            if (sql) {
+                if (l ~ /^[[:space:]]*--/) next
+                sub(/--.*/, "", l)
+            } else {
+                if (l ~ /^[[:space:]]*\/\//) next
+                if (l ~ /disallowed_methods/ && l ~ /reason[[:space:]]*=[[:space:]]*"time baseline/) { hit("clippy-baseline"); next }
+            }
+            zoned = (l ~ /at[[:space:]]+time[[:space:]]+zone/)
+            if (l ~ session) {
+                # In Rust, a variable, field, method or function of that name.
+                if (sql || l !~ /(let[[:space:]]+(mut[[:space:]]+)?|fn[[:space:]]+|\.)current_(date|time)|current_(date|time)[[:space:]]*[:(]/) hit("session-date")
+            }
+            if (l ~ timetz) hit("timetz")
+            # Casts: in *.rs case-sensitive, so a Rust path (`convert::timestamp(`,
+            # `Show::Date`, `jiff::Timestamp::MIN`) is not one.
+            c = sql ? l : raw
+            if (l ~ /timestamp[[:space:]]+without[[:space:]]+time[[:space:]]+zone/ || c ~ /::timestamp([^a-z0-9_(:]|$)/) {
+                hit("naive-timestamp")
+            } else if (sql && l ~ w("timestamp") && l !~ /timestamp[[:space:]]*(\([0-9]+\)[[:space:]]*)?with[[:space:]]+time[[:space:]]+zone/) {
+                # A bare `timestamp` type: a column, a cast or a literal, not a word in a
+                # name (created_timestamp) or timestamptz.
+                t = l
+                gsub(/[a-z0-9_]timestamp|timestamp[a-z0-9_]/, "", t)
+                if (t ~ w("timestamp")) hit("naive-timestamp")
+            }
+            # A bound parameter or a literal cast to a date ($1::date, '2027-03-14'::date)
+            # is a civil date already.
+            d = c
+            gsub(/(\$[0-9]+|'"'"'[^'"'"']*'"'"')::date/, "", d)
+            if (!zoned && d ~ /::date([^a-z0-9_(:]|$)/ && (sql || l !~ /^[[:space:]]*(pub[[:space:]]+)?use[[:space:]]/)) hit("date-cast")
+            if (l ~ /date_trunc[[:space:]]*\([[:space:]]*'"'"'[^'"'"']*'"'"'[[:space:]]*,[^,()]*(\([^()]*\)[^,()]*)*\)/) hit("date-trunc")
+            if (!zoned && (l ~ ("extract[[:space:]]*\\([[:space:]]*" units "[[:space:]]+from") || l ~ /to_char[[:space:]]*\(/)) hit("extract")
+            if (!zoned && l ~ /[-+][[:space:]]*interval[[:space:]]*'"'"'[[:space:]]*[0-9]+[[:space:]]*(day|days|week|weeks|month|months|mon|mons|year|years)[[:space:]]*'"'"'/) hit("day-interval")
+        }'
+}
+
+found=$(findings)
+counts=$(printf '%s\n' "$found" | grep . | sed 's/:[0-9]*: .*//' | sort | uniq -c | awk '{print $1, $2}' || true)
+
+if [ "$mode" = update ]; then
+    if [ -n "$counts" ]; then
+        printf '%s\n' "$counts" >"$baseline"
+        echo "time-lint: wrote $baseline ($(printf '%s\n' "$found" | grep -c .) finding(s) in $(printf '%s\n' "$counts" | grep -c .) file(s))"
+    else
+        rm -f "$baseline"
+        echo "time-lint: no findings; $baseline removed, so every new finding fails"
+    fi
+    exit 0
+fi
+
+have=
+[ ! -f "$baseline" ] || have=$(grep -v '^[[:space:]]*\(#\|$\)' "$baseline" || true)
+problems=0
+# Every path in either list, with its count now and its baseline.
+while read -r path now allowed; do
+    [ -n "$path" ] || continue
+    if [ "$now" -gt "$allowed" ]; then
+        problems=$((problems + 1))
+        echo "time-lint: $path has $now finding(s), its baseline $allowed:" >&2
+        printf '%s\n' "$found" | grep -F "$path:" | awk -v p="$path:" 'index($0, p) == 1' >&2
+    elif [ "$now" -lt "$allowed" ]; then
+        problems=$((problems + 1))
+        echo "time-lint: $path has $now finding(s), fewer than its baseline $allowed: lower it (scripts/time-lint --update)" >&2
+    fi
+done < <(awk '
+    NR == FNR { if ($2 != "") now[$2] = $1; next }
+    $2 != "" { base[$2] = $1 }
+    END {
+        for (p in now) print p, now[p], (p in base) ? base[p] : 0
+        for (p in base) if (!(p in now)) print p, 0, base[p]
+    }' <(printf '%s\n' "$counts") <(printf '%s\n' "$have") | sort)
+
+if [ "$problems" -gt 0 ]; then
+    echo "time-lint: $problems file(s) off their baseline. Bind a date computed in a zone (owt_time::today), use owt_time::sql's fragments or AT TIME ZONE, or mark a deliberate line '-- time-lint: allow <reason>' (README: \"Time and dates\")" >&2
+    exit 1
+fi
+total=$(printf '%s\n' "$found" | grep -c . || true)
+echo "time-lint: ok ($total finding(s), all in the baseline)"

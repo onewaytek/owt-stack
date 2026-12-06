@@ -151,11 +151,21 @@ dev: css
 # which read DATABASE_URL's schema unless SQLX_OFFLINE is set.
 #
 # Everything that must pass before a commit.
-check: migrate fmt audit lint doc sqlx-check test
+check: migrate fmt time-lint audit lint doc sqlx-check test
 
 # Formatting, checked rather than applied: the gate must not change files.
 fmt:
     cargo fmt --check
+
+# scripts/time-lint (vendored from owt-stack's templates/time-lint): SQL that takes a
+# date or a wall time from the session's zone, or a column without a zone, against
+# .time-lint-baseline, whose counts may only fall; without the file every finding
+# fails. `just time-lint --update` rewrites the baseline after a fix. It compiles
+# nothing.
+#
+# The time rules in SQL, on the ratchet of .time-lint-baseline.
+time-lint *args:
+    bash scripts/time-lint {{ args }}
 
 # Clippy, warnings fatal.
 lint:
@@ -274,7 +284,8 @@ css_watch := "./node_modules/.bin/tailwindcss -i assets/app.css -o static/css/ap
 compose := `if docker compose version >/dev/null 2>&1; then echo "docker compose"; else echo "podman compose"; fi`
 
 # The vendored scaffolding (this file, .githooks/pre-push, rust-toolchain.toml,
-# .cargo/owt-audit.toml, the workflow callers), the lint table and the majors of
+# .cargo/owt-audit.toml, scripts/time-lint, the workflow callers), clippy.toml's
+# disallowed methods, the lint table and the majors of
 # the dependencies owt-stack shares, against the owt-stack commit Cargo.lock pins
 # (scripts/template-drift.sh at that commit). CI runs the same check (rust-ci.yml's
 # `template-drift`); it needs git and the network, so `check` leaves it out.

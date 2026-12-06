@@ -2,8 +2,10 @@
 //! moments and counts in words, a `LIKE` pattern's literal text, and markup's escaped text.
 //!
 //! A moment is a [`SystemTime`], the one date type the standard library has: a
-//! `time::OffsetDateTime` or a `chrono::DateTime<Utc>` converts with `.into()`. Every
-//! rendering is in UTC and rounds down, so the same moment reads the same on every page.
+//! `time::OffsetDateTime` or a `chrono::DateTime<Utc>` converts with `.into()`. The
+//! `utc_*` and `iso_date` renderings are in UTC; [`minute`], [`date`] and [`time_tag`]
+//! are in a named [`Zone`] and label it. Every rendering rounds down, so the same moment
+//! reads the same on every page.
 //!
 //! The functions take their moment and count by value or by reference, so they are
 //! callable from Askama by path (which passes references):
@@ -23,7 +25,12 @@
 //! ```
 
 use std::borrow::Borrow;
+use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use askama::filters::HtmlSafe;
+use owt_time::Zone;
+use time::OffsetDateTime;
 
 /// Lower-case ASCII words joined by dashes; accents are folded, punctuation dropped.
 #[must_use]
@@ -140,6 +147,95 @@ pub fn utc_minute(t: impl Borrow<SystemTime>) -> String {
         in_day % 3600 / 60
     )
 }
+
+/// `2027-03-14 3:05 PM CDT`: the wall clock in `zone` to the minute (rounded down),
+/// labelled with the zone's abbreviation at that moment (`owt_time::fmt::minute`).
+///
+/// ```
+/// use std::time::{Duration, SystemTime};
+/// let chicago = owt_time::Zone::parse("America/Chicago").unwrap();
+/// let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_805_570_700); // 2027-03-20 19:25 UTC
+/// assert_eq!(owt_web::text::minute(t, &chicago), "2027-03-20 2:25 PM CDT");
+/// ```
+#[must_use]
+pub fn minute(t: impl Borrow<SystemTime>, zone: &Zone) -> String {
+    owt_time::fmt::minute(OffsetDateTime::from(*t.borrow()), zone)
+}
+
+/// `YYYY-MM-DD`: the moment's civil date in `zone`, which near midnight differs from
+/// [`iso_date`]'s UTC date.
+#[must_use]
+pub fn date(t: impl Borrow<SystemTime>, zone: &Zone) -> String {
+    owt_time::fmt::date(owt_time::local_date(
+        OffsetDateTime::from(*t.borrow()),
+        zone,
+    ))
+}
+
+/// What [`time_tag`] shows inside the element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Show {
+    /// The wall clock to the minute with the zone's abbreviation, as [`minute`].
+    Minute,
+    /// The civil date, as [`date`].
+    Date,
+}
+
+/// A `<time>` element for `t`: `datetime` holds the instant in RFC 3339 UTC, the text is
+/// [`minute`] or [`date`] in `zone`, and `data-owt-local` (`minute` or `date`) marks it
+/// for the npm package's `js/owt-time.js`, which rewrites the text into the viewer's own
+/// zone, labelled, and keeps the server's rendering as the `title`. Without the script
+/// the page reads in `zone`, labelled, so the zone the server chose is the fallback, not
+/// a guess.
+///
+/// It renders as markup in Askama (no `|safe`); its parts are escaped.
+///
+/// ```
+/// use std::time::{Duration, SystemTime};
+/// use owt_web::text::{time_tag, Show};
+/// let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_805_570_700);
+/// let zone = owt_time::Zone::utc();
+/// assert_eq!(
+///     time_tag(t, &zone, Show::Minute).to_string(),
+///     r#"<time datetime="2027-03-20T19:25:00.000000Z" data-owt-local="minute">2027-03-20 7:25 PM UTC</time>"#,
+/// );
+/// ```
+#[must_use]
+pub fn time_tag(t: impl Borrow<SystemTime>, zone: &Zone, show: Show) -> TimeTag {
+    let t = *t.borrow();
+    let (text, kind) = match show {
+        Show::Minute => (minute(t, zone), "minute"),
+        Show::Date => (date(t, zone), "date"),
+    };
+    TimeTag {
+        datetime: owt_time::fmt::rfc3339(OffsetDateTime::from(t)),
+        kind,
+        text,
+    }
+}
+
+/// The markup [`time_tag`] returns: `Display` writes the element, escaped, and
+/// Askama renders it without escaping it again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimeTag {
+    datetime: String,
+    kind: &'static str,
+    text: String,
+}
+
+impl fmt::Display for TimeTag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            r#"<time datetime="{}" data-owt-local="{}">{}</time>"#,
+            escape(&self.datetime),
+            self.kind,
+            escape(&self.text)
+        )
+    }
+}
+
+impl HtmlSafe for TimeTag {}
 
 /// `one` when `n` is 1, else `many`: English's rule. A language with other plural
 /// forms picks its word in the app.
@@ -294,6 +390,42 @@ mod tests {
         assert_eq!(escape("x\u{0}\u{8}\u{1b}\u{fffe}y"), "xy");
         assert_eq!(escape("Crème \u{7f} ✓"), "Crème \u{7f} ✓");
         assert_eq!(escape(""), "");
+    }
+
+    #[test]
+    fn zoned_renderings_take_the_zone_s_date_and_label() {
+        let chicago = Zone::parse("America/Chicago").unwrap();
+        // 2027-01-15 03:30:15 UTC is still the 14th in Chicago.
+        let t = UNIX_EPOCH + Duration::from_secs(1_799_983_815);
+        assert_eq!(iso_date(t), "2027-01-15");
+        assert_eq!(date(t, &chicago), "2027-01-14");
+        assert_eq!(minute(t, &chicago), "2027-01-14 9:30 PM CST");
+        assert_eq!(
+            time_tag(t, &chicago, Show::Date).to_string(),
+            r#"<time datetime="2027-01-15T03:30:15.000000Z" data-owt-local="date">2027-01-14</time>"#
+        );
+    }
+
+    #[test]
+    fn time_tag_renders_as_markup_in_askama() {
+        use askama::Template;
+        #[derive(Template)]
+        #[template(
+            ext = "html",
+            source = "<p>{{ crate::text::time_tag(self.at, self.zone, crate::text::Show::Minute) }}</p>"
+        )]
+        struct Page<'a> {
+            at: SystemTime,
+            zone: &'a Zone,
+        }
+        let page = Page {
+            at: UNIX_EPOCH,
+            zone: &Zone::utc(),
+        };
+        assert_eq!(
+            page.render().unwrap(),
+            r#"<p><time datetime="1970-01-01T00:00:00.000000Z" data-owt-local="minute">1970-01-01 12:00 AM UTC</time></p>"#
+        );
     }
 
     #[test]

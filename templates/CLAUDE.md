@@ -28,8 +28,8 @@ One paragraph: what the app does, for whom, and its stack beyond owt-stack's
 
 ## Tests and goldens
 
-- `just check` is the gate (owt.just): migrate, fmt, audit, clippy, rustdoc, `.sqlx`,
-  tests. CI runs the same command.
+- `just check` is the gate (owt.just): migrate, fmt, time-lint, audit, clippy, rustdoc,
+  `.sqlx`, tests. CI runs the same command.
 - A targeted run: `cargo test --test it <filter>`. `eval "$(just dev-db)"` gives the
   worktree a migrated database of its own.
 - Goldens: `UPDATE_GOLDEN=1 cargo test --test it <filter>`, then review the diff.
