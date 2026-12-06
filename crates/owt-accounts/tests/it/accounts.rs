@@ -5555,7 +5555,7 @@ async fn existing_rows_come_through_the_constraints_migration() {
     );
     let (lifetime, valid): (String, bool) = sqlx::query_as(
         "SELECT pg_get_constraintdef(oid), convalidated FROM pg_constraint
-         WHERE conname = 'sign_in_links_lifetime'",
+         WHERE conname = 'sign_in_links_lifetime' AND conrelid = 'sign_in_links'::regclass",
     )
     .fetch_one(&pool)
     .await
