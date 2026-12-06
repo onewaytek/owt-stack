@@ -10,6 +10,14 @@
 //! is for set-based statements that span owners in several zones. One statement
 //! uses one or the other, never both. None of these reads the session's
 //! `TimeZone`.
+//!
+//! Never resolve a wall time a person typed with `'…'::timestamp AT TIME ZONE z`:
+//! where the time happens twice (the repeated hour when clocks fall back), Postgres
+//! takes the **second** occurrence, while [`crate::Resolved::for_entry`] and
+//! [`crate::Resolved::compatible`] take the first, so the same input would name
+//! instants an hour apart in SQL and in Rust. Where the time never happens, both
+//! move it forward. Resolve input in Rust with [`crate::resolve`] and bind the
+//! instant.
 
 /// The civil date it is now in zone `zone`: `(now() AT TIME ZONE zone)::date`.
 #[must_use]
@@ -26,18 +34,31 @@ pub fn local_date(instant: &str, zone: &str) -> String {
     format!("(({instant}) AT TIME ZONE {zone})::date")
 }
 
-/// The first instant of civil date `date` in `zone`, as `timestamptz`; pairs with
+/// The first instant of civil date `date` in `zone`, as `timestamptz`; equal to
 /// [`crate::day_bounds`]'s `start`.
+///
+/// Plain `date::timestamp AT TIME ZONE zone` is not enough: where clocks fall back
+/// onto midnight (Atlantic/Azores every October, America/Havana), local midnight
+/// happens twice and Postgres takes the second, so a day would lose its first hour
+/// to the day before. The fragment reads midnight with the offset in force a day
+/// earlier as well, and keeps that reading when it is a real, earlier occurrence.
 #[must_use]
 pub fn day_start(date: &str, zone: &str) -> String {
-    format!("(({date})::timestamp AT TIME ZONE {zone})")
+    let wall = format!("({date})::date::timestamp");
+    let second = format!("({wall} AT TIME ZONE {zone})");
+    let before = format!("({second} - interval '24 hours')");
+    let offset_before = format!("(({before} AT TIME ZONE {zone}) - ({before} AT TIME ZONE 'UTC'))");
+    let first = format!("(({wall} - {offset_before}) AT TIME ZONE 'UTC')");
+    format!(
+        "(CASE WHEN ({first} AT TIME ZONE {zone}) = {wall} THEN LEAST({first}, {second}) ELSE {second} END)"
+    )
 }
 
 /// The first instant after civil date `date` in `zone` (the exclusive end), as
-/// `timestamptz`; pairs with [`crate::day_bounds`]'s `end`. Never `start + 24 h`.
+/// `timestamptz`; equal to [`crate::day_bounds`]'s `end`. Never `start + 24 h`.
 #[must_use]
 pub fn day_end(date: &str, zone: &str) -> String {
-    format!("((({date})::date + 1)::timestamp AT TIME ZONE {zone})")
+    day_start(&format!("({date})::date + 1"), zone)
 }
 
 /// A half-open filter: `instant` falls on civil date `date` in `zone`.
@@ -58,15 +79,21 @@ mod tests {
     fn fragments_read_no_session_zone() {
         assert_eq!(today("p.timezone"), "(now() AT TIME ZONE p.timezone)::date");
         assert_eq!(local_date("e.at", "$1"), "((e.at) AT TIME ZONE $1)::date");
-        assert_eq!(day_start("$2", "$1"), "(($2)::timestamp AT TIME ZONE $1)");
-        assert_eq!(
-            day_end("$2", "$1"),
-            "((($2)::date + 1)::timestamp AT TIME ZONE $1)"
-        );
+        for fragment in [day_start("$2", "$1"), day_end("$2", "$1")] {
+            assert!(fragment.contains("($2)::date"), "{fragment}");
+            assert!(fragment.contains("AT TIME ZONE $1"), "{fragment}");
+            let named = fragment.matches("AT TIME ZONE").count();
+            let utc = fragment.matches("AT TIME ZONE 'UTC'").count();
+            assert!(named > utc, "{fragment}");
+        }
+        assert!(day_end("$2", "$1").contains("(($2)::date + 1)::date::timestamp"));
         assert_eq!(
             on_day("e.at", "$2", "$1"),
-            "(e.at >= (($2)::timestamp AT TIME ZONE $1) \
-             AND e.at < ((($2)::date + 1)::timestamp AT TIME ZONE $1))"
+            format!(
+                "(e.at >= {} AND e.at < {})",
+                day_start("$2", "$1"),
+                day_end("$2", "$1")
+            )
         );
     }
 }

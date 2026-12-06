@@ -30,6 +30,9 @@ fn date() -> impl Strategy<Value = Date> {
 }
 
 proptest! {
+    // A fixed case count, so `PROPTEST_CASES` cannot stretch a CI run.
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
     #[test]
     fn an_instant_lies_in_the_bounds_of_its_local_date(at in instant(), zone in zone()) {
         let bounds = day_bounds(local_date(at, &zone), &zone);

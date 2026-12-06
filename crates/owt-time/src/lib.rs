@@ -185,6 +185,10 @@ impl Resolved {
     /// The policy for a time a person enters (a booking, a scheduled send): a gap is
     /// refused (`None`, so the form says the time does not exist that day) and a
     /// fold takes its first occurrence (the form may say so).
+    ///
+    /// Postgres disagrees on folds: `'2027-11-07 01:30'::timestamp AT TIME ZONE
+    /// 'America/Chicago'` is the *second* 01:30 (CST), this is the first (CDT). Resolve
+    /// typed times here and bind the instant; never let SQL resolve them.
     #[must_use]
     pub fn for_entry(self) -> Option<OffsetDateTime> {
         match self {
@@ -315,6 +319,23 @@ mod tests {
             datetime!(2027-09-05 01:00)
         );
         assert_eq!(day.end - day.start, Duration::hours(23));
+    }
+
+    #[test]
+    fn a_repeated_midnight_starts_the_day_at_its_first_occurrence() {
+        // The Azores fall back from 01:00 to 00:00: 2027-10-31 00:00 happens twice,
+        // and the day starts at the first (00:00 UTC, still on summer time).
+        let azores = Zone::parse("Atlantic/Azores").unwrap();
+        assert!(matches!(
+            resolve(datetime!(2027-10-31 00:00), &azores),
+            Resolved::Fold { .. }
+        ));
+        let day = day_bounds(date!(2027 - 10 - 31), &azores);
+        assert_eq!(day.start, datetime!(2027-10-31 00:00 UTC));
+        assert_eq!(day.end - day.start, Duration::hours(25));
+        let before = day_bounds(date!(2027 - 10 - 30), &azores);
+        assert_eq!(before.end, day.start);
+        assert_eq!(before.end - before.start, Duration::hours(24));
     }
 
     #[test]

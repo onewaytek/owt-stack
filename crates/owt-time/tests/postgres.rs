@@ -3,7 +3,7 @@
 //! Needs a server at `DATABASE_URL`; skipped when it is unset. The queries read
 //! nothing and create nothing, so no schema of their own is needed.
 
-use owt_time::{Resolved, Zone, day_bounds, local_date, local_date_time, resolve};
+use owt_time::{Resolved, Zone, day_bounds, local_date, local_date_time, resolve, sql};
 use sqlx::PgPool;
 use time::macros::{date, datetime};
 use time::{Date, Duration, OffsetDateTime, PrimitiveDateTime};
@@ -17,6 +17,7 @@ const ZONES: &[&str] = &[
     "America/Los_Angeles",
     "America/Anchorage",
     "America/Santiago",
+    "Atlantic/Azores",
     "Pacific/Honolulu",
     "Pacific/Kiritimati",
     "Pacific/Pago_Pago",
@@ -96,15 +97,18 @@ async fn day_bounds_agree_with_postgres() {
         dates.push(d);
         d += Duration::days(3);
     }
-    let rows: Vec<(String, Date, OffsetDateTime, OffsetDateTime)> = sqlx::query_as(
-        "SELECT z, d, d::timestamp AT TIME ZONE z, (d + 1)::timestamp AT TIME ZONE z \
-         FROM unnest($1::text[]) z, unnest($2::date[]) d",
-    )
-    .bind(zones())
-    .bind(&dates)
-    .fetch_all(&pool)
-    .await
-    .unwrap();
+    let query = format!(
+        "SELECT z, d, {}, {} FROM unnest($1::text[]) z, unnest($2::date[]) d",
+        sql::day_start("d", "z"),
+        sql::day_end("d", "z"),
+    );
+    let rows: Vec<(String, Date, OffsetDateTime, OffsetDateTime)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(zones())
+            .bind(&dates)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
     let mut mismatches = Vec::new();
     for (z, d, start, end) in rows {
         let ours = day_bounds(d, &Zone::parse(&z).unwrap());
@@ -143,9 +147,9 @@ async fn sql_fragments_match_the_rust_bounds() {
     let day = date!(2027 - 11 - 07);
     let sql = format!(
         "SELECT {}, {}, {}",
-        owt_time::sql::day_start("$1", "$2"),
-        owt_time::sql::day_end("$1", "$2"),
-        owt_time::sql::local_date("$3", "$2"),
+        sql::day_start("$1", "$2"),
+        sql::day_end("$1", "$2"),
+        sql::local_date("$3", "$2"),
     );
     let (start, end, local): (OffsetDateTime, OffsetDateTime, Date) =
         sqlx::query_as(sqlx::AssertSqlSafe(sql))
@@ -191,4 +195,29 @@ async fn postgres_gap_and_fold_choices_are_recorded() {
         panic!("2027-11-07 01:30 is in Chicago's fall fold");
     };
     assert_eq!(fold, later);
+}
+
+/// Where clocks fall back onto midnight, plain `date::timestamp AT TIME ZONE` takes the
+/// second midnight and drops the day's first hour; [`sql::day_start`] and
+/// [`day_bounds`] start at the first.
+#[tokio::test]
+async fn a_repeated_midnight_starts_the_day_at_its_first_occurrence() {
+    let Some(pool) = pool().await else { return };
+    let zone = Zone::parse("Atlantic/Azores").unwrap();
+    let day = date!(2027 - 10 - 31);
+    let query = format!(
+        "SELECT $1::date::timestamp AT TIME ZONE $2, {}",
+        sql::day_start("$1", "$2")
+    );
+    let (plain, fragment): (OffsetDateTime, OffsetDateTime) =
+        sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(day)
+            .bind(&zone)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let bounds = day_bounds(day, &zone);
+    assert_eq!(bounds.start, datetime!(2027-10-31 00:00 UTC));
+    assert_eq!(fragment, bounds.start);
+    assert_eq!(plain, datetime!(2027-10-31 01:00 UTC));
 }
