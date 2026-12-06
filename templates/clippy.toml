@@ -1,0 +1,26 @@
+# The time rules (owt-stack's README, "Time and dates"): "now" comes from an injected
+# `owt_time::Clock`, and an instant becomes a date or a wall time only through a named
+# zone (`owt_time::local_date`, `today`, `in_zone` then `fmt`). An app's clippy.toml
+# carries every `path` below with the same entry; it may add settings and entries of its
+# own. The template drift check refuses a missing one.
+#
+# A deliberate exception is `#[expect(clippy::disallowed_methods, reason = "...")]` on
+# the line, with why. While an app adopts the rules, each site it has not fixed yet takes
+# a reason starting "time baseline", which scripts/time-lint counts against
+# .time-lint-baseline, so those can only fall too. `allow-invalid`: an app without one
+# of these crates gets no warning for its path.
+disallowed-methods = [
+    { path = "time::OffsetDateTime::now_utc", reason = "take now from the injected owt_time::Clock", allow-invalid = true },
+    { path = "time::OffsetDateTime::now_local", reason = "take now from the injected owt_time::Clock, in a named owt_time::Zone", allow-invalid = true },
+    { path = "time::UtcDateTime::now", reason = "take now from the injected owt_time::Clock", allow-invalid = true },
+    { path = "std::time::SystemTime::now", reason = "take now from the injected owt_time::Clock (std::time::Instant for elapsed time)", allow-invalid = true },
+    { path = "chrono::Utc::now", reason = "take now from the injected owt_time::Clock", allow-invalid = true },
+    { path = "chrono::Local::now", reason = "take now from the injected owt_time::Clock, in a named owt_time::Zone", allow-invalid = true },
+    { path = "jiff::Timestamp::now", reason = "take now from the injected owt_time::Clock", allow-invalid = true },
+    { path = "jiff::Zoned::now", reason = "take now from the injected owt_time::Clock, in a named owt_time::Zone", allow-invalid = true },
+    { path = "time::OffsetDateTime::date", reason = "an instant's date is a zone's: owt_time::local_date(instant, &zone)", allow-invalid = true },
+    { path = "time::OffsetDateTime::time", reason = "an instant's wall time is a zone's: owt_time::local_date_time(instant, &zone)", allow-invalid = true },
+    { path = "time::OffsetDateTime::weekday", reason = "an instant's weekday is a zone's: owt_time::local_date(instant, &zone).weekday()", allow-invalid = true },
+    { path = "time::OffsetDateTime::to_calendar_date", reason = "an instant's date is a zone's: owt_time::local_date(instant, &zone)", allow-invalid = true },
+    { path = "chrono::DateTime::date_naive", reason = "an instant's date is a zone's: owt_time::local_date(instant, &zone)", allow-invalid = true },
+]

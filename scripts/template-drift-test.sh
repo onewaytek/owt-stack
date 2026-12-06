@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/template-drift.sh against an app assembled from templates/ the way the
 # README's "Scaffolding" says: it passes, and each kind of drift (a vendored file
-# edited or missing, a caller changed outside its `# owt:app` lines, another owt-stack
+# edited or missing, a disallowed method missing from clippy.toml, a caller changed outside its `# owt:app` lines, another owt-stack
 # pin, a toolchain channel, a lint line, a group-level allow, a member crate outside
 # the workspace's lints, a dependency major) is refused. `just templates` runs it;
 # bash 3.2, git, awk, diff and just, with GNU or BSD (macOS) tools: no `sed -i`. Also:
@@ -22,6 +22,10 @@ fresh() {
     cp "$here/templates/githooks/pre-push" .githooks/pre-push
     cp "$here/templates/rust-toolchain.toml" rust-toolchain.toml
     cp "$here/templates/owt-audit.toml" .cargo/owt-audit.toml
+    mkdir -p scripts
+    cp "$here/templates/time-lint" scripts/time-lint
+    # The app's own settings beside the template's entries.
+    { echo 'doc-valid-idents = ["OpenShift", ".."]'; cat "$here/templates/clippy.toml"; } >clippy.toml
     for f in "$here"/templates/workflows/*.yml; do
         # The app's values on its `# owt:app` lines, and the release's commit.
         sed -e "s/@PIN # vX.Y.Z/@$pin # v9.9.9/" -e 's/myapp # owt:app/shop # owt:app/' \
@@ -84,6 +88,16 @@ expect refuse "a missing rust-toolchain.toml"
 grep -q 'problem(s)' "$work/err" || { echo "FAIL a missing rust-toolchain.toml: the check stopped before its summary"; fails=$((fails + 1)); }
 fresh; rm "$work/app/.cargo/owt-audit.toml"
 expect refuse "missing base audit ignores"
+fresh; echo "# mine" >>"$work/app/scripts/time-lint"
+expect refuse "an edited scripts/time-lint"
+fresh; edit "$work/app/clippy.toml" '/"time::OffsetDateTime::date"/d'
+expect refuse "a disallowed method missing from clippy.toml"
+fresh; rm "$work/app/clippy.toml"
+expect refuse "no clippy.toml"
+fresh; mv "$work/app/clippy.toml" "$work/app/.clippy.toml"
+expect pass "the disallowed methods in .clippy.toml"
+fresh; edit "$work/app/clippy.toml" 's/^disallowed-methods = \[$/disallowed-methods = [ { path = "myapp::now", reason = "mine" },/'
+expect pass "an app's own disallowed method beside the template's"
 fresh; edit "$work/app/.github/workflows/ci.yml" 's/skip-unbuilt: true/skip-unbuilt: false/'
 expect refuse "a caller changed outside its owt:app lines"
 fresh; echo '      test-args: --features x' >>"$work/app/.github/workflows/ci.yml"

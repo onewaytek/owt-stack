@@ -11,7 +11,7 @@ default:
 # when REDIS_URL is set.
 #
 # Everything that must pass before a commit.
-check: fmt audit lint features dev-only test templates ci-config image-check
+check: fmt time-lint audit lint features dev-only test templates ci-config image-check
 
 # Use .githooks/ (pre-push: `cargo fmt --check` and the commit-message lint CI runs).
 hooks:
@@ -20,6 +20,12 @@ hooks:
 # Formatting, checked rather than applied.
 fmt:
     cargo fmt --check
+
+# templates/time-lint over owt-stack itself, against .time-lint-baseline: owt-time's
+# own SQL fragments and tests, and owt-test's column check, name what the lint looks
+# for; the rest is owt-stack's to fix (the count may only fall).
+time-lint *args:
+    bash templates/time-lint {{ args }}
 
 # Clippy over every crate and feature, warnings fatal.
 lint:
@@ -85,8 +91,9 @@ audit:
     exit "$status"
 
 # The deploy and environment scripts against a stand-in `oc`, the workflows' shell and
-# owt.just's `audit` against a stand-in `cargo` (bash, git, just and awk only; no
-# cluster, no network, no Rust).
+# owt.just's `audit` against a stand-in `cargo`, time-lint against fixtures (bash, git,
+# just and awk only; no cluster, no network, no Rust), and js/owt-time.js under node
+# when node is there.
 templates:
     bash templates/openshift/apply-test.sh
     bash templates/openshift/env-test.sh
@@ -96,6 +103,8 @@ templates:
     bash scripts/owt-audit-test.sh
     bash scripts/rust-ci-test.sh
     bash scripts/template-drift-test.sh
+    bash scripts/time-lint-test.sh
+    if command -v node >/dev/null; then TZ=America/Chicago node scripts/owt-time-js-test.mjs; else echo "templates: no node; js/owt-time.js untested" >&2; fi
 
 # charts/owt-app renders what templates/openshift renders, fixture by fixture, and its
 # schema refuses what it must (needs oc, helm, yq and jq; no cluster, no Rust). Not in
@@ -108,9 +117,9 @@ chart *cases:
 # should (scripts/renovate-test.sh); the pre-push hook is the same file in the app
 # template, passes and refuses what commitlint does (scripts/pre-push-test.sh), uses no
 # syntax newer than bash 3.2 (macOS's /bin/bash), and has commitlint.config.mjs's header
-# limit; scripts/template-drift.sh keeps to bash 3.2 too. The app scaffolding's copies
-# of owt-stack's own files (the toolchain pin, the audit ignores) are those files, and
-# every audit ignore names its crate (owt.just's `audit` applies it by that crate).
+# limit; scripts/template-drift.sh and templates/time-lint keep to bash 3.2 too. The app
+# scaffolding's copies of owt-stack's own files (the toolchain pin, the audit ignores) are
+# those files, and every audit ignore names its crate (owt.just's `audit` applies it by that crate).
 ci-config:
     diff -u commitlint.config.mjs <(sed -n "/<<'JS'$/,/^ *JS$/p" .github/workflows/conventional-commits.yml | sed '1d;$d' | sed 's/^          //')
     bash scripts/renovate-test.sh
@@ -119,7 +128,7 @@ ci-config:
     diff -u .cargo/audit.toml templates/owt-audit.toml
     ! grep -nE '^[[:space:]]*"RUSTSEC-[0-9]{4}-[0-9]{4}",[[:space:]]*(#[[:space:]]*)?$' .cargo/audit.toml
     bash scripts/pre-push-test.sh
-    ! grep -nE ',,}|\^\^}|declare -[aAlu]*A|mapfile|readarray|\$\{[A-Za-z_]+@|\|&|&>>|coproc|;;&|;&$' .githooks/pre-push scripts/pre-push-test.sh scripts/template-drift.sh
+    ! grep -nE ',,}|\^\^}|declare -[aAlu]*A|mapfile|readarray|\$\{[A-Za-z_]+@|\|&|&>>|coproc|;;&|;&$' .githooks/pre-push scripts/pre-push-test.sh scripts/template-drift.sh templates/time-lint scripts/time-lint-test.sh
     grep -q "^header_max=$(sed -n 's/.*"header-max-length": \[2, "always", \([0-9]*\)\].*/\1/p' commitlint.config.mjs)$" .githooks/pre-push
 
 # image-check.yml's `build` and `scan` jobs are image.yml's: `build` but for the
