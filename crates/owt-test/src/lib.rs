@@ -14,6 +14,9 @@
 //! * [`assets`]: the browser fetches nothing from another origin; vendored files match
 //!   their pins.
 //! * [`css`]: every class a template names is one the built stylesheet defines.
+//! * [`clock`]: a [`clock::ManualClock`] to stand a test at any instant, and
+//!   [`zones`]: zones either side of UTC and daylight-saving days.
+//! * [`time_columns`]: no migrated column stores a timestamp without a zone.
 //!
 //! Dev-dependency only: [`Client::sign_in_as`] seals a session for any account, so a
 //! production build must not link this crate.
@@ -33,10 +36,13 @@
 
 pub mod accounts;
 pub mod assets;
+pub mod clock;
 pub mod css;
 pub mod fragment;
 pub mod golden;
 pub mod schema;
+pub mod time_columns;
+pub mod zones;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;

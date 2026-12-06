@@ -14,9 +14,10 @@ Rust, Axum, SQLx on Postgres, Redis, Askama, htmx and Tailwind, deployed to Open
 | `owt-mail` | outgoing email: one `Mailer` over SMTP (lettre), Resend or SES, plain text with an HTML alternative, recipients parsed as mailboxes (no header injection), a timeout, credentials kept out of `Debug`; an in-memory outbox and a failing transport for tests; an allowlist for demo deployments; a not-configured mode callers report instead of failing |
 | `owt-llm` | model APIs: Anthropic Messages (typed requests, prompt-cache breakpoints, structured output, streaming) OpenAI text (Responses API: structured output, conversation chaining) and OpenAI image generation and edits; `from_env` with the SDKs' variable names; retries honouring `retry-after`, timeouts, a host allow-list with no redirects, an observer for budgets and ledgers, logs and `Debug` without prompts or answers; a fake transport for tests |
 | `owt-audit` | an append-only, hash-chained audit log: one chain per tenant, SHA-256 over a canonical encoding, triggers that refuse changes, a verifier (and its clap subcommand, feature `cli`), and anchoring of the chain heads to external write-once storage |
+| `owt-time` | civil time: validated IANA zones (`Zone`, as sqlx `text` and serde), an injectable `Clock`, a zone's today and half-open day bounds (23, 24 or 25 hours), DST gaps and folds resolved by named policy, deadlines due through local midnight, business days over a `Calendar` of open weekdays and closures (US federal holidays on request), canonical `AT TIME ZONE` SQL fragments, zone-labelled formatting; the tz database compiled in |
 | `owt-change` | change requests from a site's own pages: a floating "Request a change" button for signed-in admins, and the endpoint that forwards what they ask, with who asked, to a work tracker under the site's key |
 | `owt-bus` | topic fan-out to a replica's sockets and streams, across replicas over Redis pub/sub, with heartbeat, resubscription and resync |
-| `owt-test` | an in-process client with a cookie jar, signed in as an account without Argon2; account fixtures; the router on an ephemeral port; golden-page snapshots; page/fragment agreement; the browser fetches nothing from another origin, vendored files match their pins, and every class a template names is defined |
+| `owt-test` | an in-process client with a cookie jar, signed in as an account without Argon2; account fixtures; the router on an ephemeral port; golden-page snapshots; page/fragment agreement; the browser fetches nothing from another origin, vendored files match their pins, and every class a template names is defined; a `ManualClock`, zones either side of UTC and DST days, and a check that no column stores a timestamp without a zone |
 
 Outside the crates:
 
@@ -77,6 +78,7 @@ owt-storage = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.5" 
 owt-audit = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.5" }
 owt-mail = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.5" }
 owt-llm = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.5" }
+owt-time = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.5" }
 
 # The app's own: static files, compression. Request logs are owt_web::trace's.
 tower-http = { version = "0.7", features = ["fs", "compression-gzip", "compression-br"] }
@@ -89,6 +91,7 @@ owt-test = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.5" }
 `owt-runtime`'s features: `metrics` (default) for Prometheus, `otel` for trace export,
 `redis` for leases and leased jobs.
 `owt-crypt`'s: `yubihsm` for `YubiHsmKek` (it builds libusb from source when the system has none, so it needs a C compiler).
+`owt-time`'s: `sqlx` for `Zone` as a `text` column, `serde` for `Zone` as a string.
 `owt-change`'s: `accounts` (default) for `owt_accounts::Staff` as its admin.
 `owt-accounts`' `test-util` (off by default, for `[dev-dependencies]`) gives the admin's
 view models an `example()` each, for an app's tests of its own templates, and
@@ -5013,6 +5016,134 @@ letters, digits, `_`, `.` and `-` (`Bus::redis` refuses others): the subscriptio
 the pattern `<prefix>:*`, so a `*`, `?`, `[` or `:` in it would hear other
 deployments' channels.
 
+### Time and dates
+
+`owt-time` holds the stack's one rule for civil time: **an instant becomes a date
+only through an explicit zone, and "now" becomes "today" only through an explicit
+zone.** Instants are `time::OffsetDateTime` in `timestamptz` columns; civil dates
+(`due_on`, a date of birth) are `time::Date` in `date` columns; a zone is an
+`owt_time::Zone` in a `text` column. Rules stated in days ("due in 30 days", "a
+business day", "this week", an age) are computed on civil dates in the owner's zone,
+never by adding hours to an instant or by taking UTC's date. The zone rules are jiff's
+bundled copy of the tz database, compiled into the binary (no `tzdata` in the image);
+a test checks that they agree with Postgres's. `docs/owt-time-DESIGN.md` gives the
+model and the reasons.
+
+<!-- x-release-please-start-version -->
+```toml
+[dependencies]
+owt-time = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.5", features = ["sqlx", "serde"] }
+```
+<!-- x-release-please-end -->
+
+Features: `sqlx` (`Zone` as a Postgres `text` value, decoded with validation) and
+`serde` (`Zone` as a string).
+
+```rust
+use owt_time::{Calendar, Clock, Deadline, DeadlineStatus, SystemClock, Zone};
+use owt_time::{day_bounds, resolve, today, Resolved};
+use time::macros::{date, datetime};
+
+// A zone is a geographic IANA name or UTC: not `CST`, not `+05:00`.
+let zone: Zone = "America/Chicago".parse().unwrap();
+assert!("CST".parse::<Zone>().is_err());
+
+// The owner's today, from an injected clock (the app state holds an Arc<dyn Clock>).
+let clock = SystemClock;
+let _today = today(&clock, &zone);
+
+// The instants of a local day, half-open, for `at >= $1 AND at < $2`: 23 hours on
+// the spring change, 25 in the fall. Never `start + 24 h`.
+let day = day_bounds(date!(2027 - 03 - 14), &zone);
+assert_eq!(day.start, datetime!(2027-03-14 06:00 UTC));
+assert_eq!(day.end - day.start, time::Duration::hours(23));
+
+// A typed wall time: a gap (never happens) is refused, a fold takes its first
+// occurrence. `compatible()` is the never-failing policy for computed times.
+assert_eq!(resolve(datetime!(2027-03-14 02:30), &zone).for_entry(), None);
+assert!(matches!(resolve(datetime!(2027-11-07 01:30), &zone), Resolved::Fold { .. }));
+
+// Calendar days from a civil start; due through 23:59 local, overdue from 00:00.
+let deadline = Deadline::after(date!(2027 - 01 - 01), 30);
+assert_eq!(deadline.due(), date!(2027 - 01 - 31));
+assert_eq!(deadline.status(date!(2027 - 01 - 31)), DeadlineStatus::DueToday);
+assert_eq!(deadline.overdue_from(&zone), datetime!(2027-02-01 06:00 UTC));
+
+// Business days: open weekdays minus closures the app keeps; federal holidays only
+// when the app asks for them. Exclusive of the start day, inclusive of the end.
+let calendar = Calendar::weekdays()
+    .with_closures([date!(2027 - 03 - 17)])
+    .with_us_federal_holidays(2027..=2027);
+assert_eq!(calendar.business_days_between(date!(2027 - 03 - 12), date!(2027 - 03 - 19)), 4);
+assert_eq!(calendar.add_business_days(date!(2027 - 07 - 02), 1), date!(2027 - 07 - 06));
+```
+
+| function | gives |
+|---|---|
+| `today(clock, &zone)` | the civil date now in `zone` |
+| `local_date(t, &zone)`, `local_date_time(t, &zone)`, `in_zone(t, &zone)` | an instant's civil date, wall time, or the instant at the zone's offset |
+| `day_bounds(d, &zone)`, `range_bounds(from, to_inclusive, &zone)` | half-open `Range<OffsetDateTime>` in UTC |
+| `resolve(wall, &zone)` | `Resolved::Unique`, `Gap { earlier, later }` or `Fold { earlier, later }`; `.unique()`, `.for_entry()` (refuse gaps, first of a fold), `.compatible()` (gap moves forward, first of a fold) |
+| `Deadline::after(start, days)`, `.on(due)`, `.extended(days)` | a civil due date; `.status(today)` is `OnTime { days_left }`, `DueToday` or `Overdue { days }`; `.overdue_from(&zone)` is the instant it is missed |
+| `Calendar::weekdays()`, `Calendar::new(weekdays)` | `.with_closures(..)`, `.with_us_federal_holidays(years)`, `.is_business_day(d)`, `.business_days_between(from, to)`, `.add_business_days(d, n)` |
+| `calendar::us_federal_holidays(year)` | the eleven holidays of 5 U.S.C. 6103 with their observed dates |
+| `week_of(d, first_weekday)`, `age_on(dob, on)` | a week as `Range<Date>`; whole years, rising on the birthday |
+| `Zone::offset_at(t)`, `Zone::abbreviation_at(t)`, `Zone::all()` | the offset and abbreviation in force; every accepted name (for a select box or a CHECK list) |
+| `fmt::minute(t, &zone)`, `fmt::date(d)`, `fmt::rfc3339(t)` | `2027-03-14 3:05 PM CDT`, `2027-03-14`, `2027-03-14T20:05:00.000000Z` |
+
+**In SQL.** Compute "today" in Rust and bind it; never use `CURRENT_DATE`, `ts::date`
+or two-argument `date_trunc`, which read the session's `TimeZone`. `owt_time::sql`
+writes the canonical fragments from SQL expressions (a placeholder or a column, never
+user input), for a statement that spans owners in several zones or filters by local
+day:
+
+```rust,no_run
+# async fn f(pool: sqlx::PgPool, zone: owt_time::Zone, day: time::Date) -> sqlx::Result<()> {
+use owt_time::sql;
+
+// Uses a plain b-tree index on `at`.
+let query = format!("SELECT count(*) FROM events WHERE {}", sql::on_day("at", "$1", "$2"));
+let (n,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(query))
+    .bind(day)
+    .bind(&zone)
+    .fetch_one(&pool)
+    .await?;
+// Each practice's own today, in one statement over many zones.
+let _per_owner = format!("SELECT id FROM practices WHERE due_on < {}", sql::today("timezone"));
+# let _ = n; Ok(()) }
+```
+
+Postgres resolves a typed wall time in a fold to its *second* occurrence and a gap
+like `compatible()`, silently; resolve a time a person enters in Rust with
+`resolve(..).for_entry()` and bind the instant.
+
+**In tests.** `owt_test::clock::ManualClock` is a `Clock` the test sets and advances;
+clones share one instant, so the test keeps one and the app holds another as its
+`Arc<dyn Clock>`. `owt_test::zones` has `AHEAD` (Pacific/Kiritimati, UTC+14), `BEHIND`
+(Pacific/Pago_Pago, UTC-11), `CHICAGO`, `NEW_YORK`, `UTC`, `for_each_zone`, and the
+DST days `dst::CHICAGO_SPRING_2027` (23 hours, 02:00 skipped) and
+`dst::CHICAGO_FALL_2027` (25 hours, 01:00 repeated). After migrating, an app's test
+calls `owt_test::time_columns::assert_time_columns(pool, &[])`, which fails on any
+`timestamp without time zone` or `timetz` column (a deliberate civil date-time goes in
+the allow-list as `table.column`).
+
+```rust
+use owt_test::clock::ManualClock;
+use owt_test::zones::{for_each_zone, dst, CHICAGO};
+use owt_time::{today, Deadline};
+
+let due = dst::CHICAGO_SPRING_2027.date;
+let clock = ManualClock::at_local(due, 23, 59, &CHICAGO);
+assert!(!Deadline::on(due).is_overdue(today(&clock, &CHICAGO)));
+clock.advance(time::Duration::minutes(1));
+assert!(Deadline::on(due).is_overdue(today(&clock, &CHICAGO)));
+
+for_each_zone(|zone| {
+    let clock = ManualClock::at_local(due, 0, 0, zone);
+    assert_eq!(today(&clock, zone), due);
+});
+```
+
 ### Background jobs
 
 Every replica runs the same binary, so a periodic task runs everywhere unless it
@@ -8282,7 +8413,7 @@ branch 'main' of …`, `Merge remote-tracking branch 'origin/main' into …`, `M
 origin/main`, `Merge main into …`); commitlint's broader defaults (any `Merge … into
 …`, `Revert …`, `fixup!`) are off, so a revert is written `revert: …`. Scopes
 name the crate or area: `web`, `auth`, `runtime`, `bus`, `test`, `ci`, `templates`,
-`accounts`, `audit`, `change`, `crypt`, `storage`, `mail`, `llm`, `tailwind`, `deps`, `release` (release-please and its configuration).
+`accounts`, `audit`, `change`, `crypt`, `storage`, `mail`, `llm`, `time`, `tailwind`, `deps`, `release` (release-please and its configuration).
 
 **Releasing is automatic.** release-please keeps a release pull request open against
 `main`, with the next version and the changelog since the last release. Merging it

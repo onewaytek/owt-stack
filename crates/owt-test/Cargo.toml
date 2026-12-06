@@ -15,6 +15,7 @@ getrandom.workspace = true
 html-escape.workspace = true
 http-body-util.workspace = true
 owt-accounts = { workspace = true, features = ["test-util"] }
+owt-time.workspace = true
 owt-web.workspace = true
 regex.workspace = true
 scraper.workspace = true
@@ -22,6 +23,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
+time = { workspace = true, features = ["macros"] }
 tokio.workspace = true
 tower.workspace = true
 url.workspace = true
