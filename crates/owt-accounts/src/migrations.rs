@@ -98,6 +98,10 @@ pub const ALL: &[Migration] = &[
         name: "owt_accounts_passkeys",
         sql: include_str!("../migrations/0011_passkeys.sql"),
     },
+    Migration {
+        name: "owt_accounts_link_lifetime_hours",
+        sql: include_str!("../migrations/0012_link_lifetime_hours.sql"),
+    },
 ];
 
 /// The table [`run`] records the library's migrations in, in the schema they run in
@@ -478,8 +482,8 @@ pub struct Renamed {
     pub to: String,
 }
 
-/// The constraints `0003` and `0005` add `NOT VALID`, by table, validated once the rows
-/// hold them.
+/// The constraints `0003`, `0005` and `0012` add `NOT VALID`, by table, validated once
+/// the rows hold them.
 const DEFERRED: &[(&str, &str)] = &[
     ("accounts", "accounts_password_hash_form"),
     ("accounts", "accounts_username_nfkc"),
@@ -508,9 +512,9 @@ const DEFERRED: &[(&str, &str)] = &[
 ///   account whose name is a lookalike of an earlier one keeps it, under a key that
 ///   carries its id, so only new names are held to the rule.
 ///
-/// Then identities with no provider or subject are deleted, sign-in links are cut to 30
-/// days (one whose token is not a SHA-256 digest is deleted), and the constraints
-/// `0003` and `0005` added are validated (which locks no writer out). Call it at every
+/// Then identities with no provider or subject are deleted, sign-in links are cut to 720
+/// hours (one whose token is not a SHA-256 digest is deleted), and the constraints
+/// `0003`, `0005` and `0012` added are validated (which locks no writer out). Call it at every
 /// start: once done it reads one index and the catalog. An account it cannot complete
 /// is logged and left for the next call; it never fails the start over one row.
 ///
@@ -580,12 +584,11 @@ pub async fn complete(pool: &sqlx::PgPool) -> sqlx::Result<Completed> {
             }
             "sign_in_links_lifetime" => {
                 sqlx::query(
-                    // The repair restates 0003's CHECK word for word, so the rows it
-                    // leaves pass that CHECK under whatever zone the session has.
+                    // The repair restates 0012's CHECK word for word, so the rows it
+                    // leaves pass it; an interval in hours is the same in every zone.
                     "UPDATE sign_in_links
-                     SET expires_at = created_at + interval '30 days' -- time-lint: allow 0003's CHECK
-                     WHERE expires_at > created_at + interval '30 days' -- time-lint: allow 0003's CHECK
-                     ",
+                     SET expires_at = created_at + interval '720 hours'
+                     WHERE expires_at > created_at + interval '720 hours'",
                 )
                 .execute(pool)
                 .await?;
@@ -777,6 +780,7 @@ const SHIPPED_SHA256: &[&str] = &[
     "aa6faf71cfa9f5136beed2899744ab0ac1e964b7e92da7e4c9509eaa1bc8ffae",
     "d5d2953c0621db0256279180f9da1e5f16dfcc32fe43a23dfc309ff9584b0803",
     "1394bff933800a0238a606cb74a4620eb4856ac421f25f0170f3765dbd33dce6",
+    "bf4e46d5f3139d148fd3484028863d64bca83aff1b2a4e17dca050d985af20c0",
 ];
 
 /// The names each of [`ALL`] gives a relation (table, index, sequence) in the schema

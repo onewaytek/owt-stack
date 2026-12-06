@@ -1594,6 +1594,13 @@ mod tests {
         };
         let admin = owned.admin.clone();
         let mut conn = PgConnection::connect_with(&admin).await.unwrap();
+        // An extension is one per database, not per schema, so concurrent runs take
+        // turns on it: one's DROP would otherwise land between another's CREATE and
+        // its check. The lock goes with the connection.
+        sqlx::query("SELECT pg_advisory_lock(hashtext('owt-test seg extension'))")
+            .execute(&mut conn)
+            .await
+            .unwrap();
         let installed = "SELECT count(*) FROM pg_extension WHERE extname = 'seg'";
         let before: i64 = sqlx::query_scalar(installed)
             .fetch_one(&mut conn)
@@ -1879,7 +1886,9 @@ mod tests {
         let Some(admin) = admin() else {
             return;
         };
-        let name = "owt_tmpl_0000000000000def";
+        // Per process, so concurrent runs against one server keep apart; the low
+        // digits keep its lock apart from the other fixed-shape names here.
+        let name = &format!("owt_tmpl_{:012x}def", std::process::id());
         let build = format!("{name}_build");
         // The builder holds the template's lock, which keeps its `_build` from the sweep.
         let mut builder = PgConnection::connect_with(&admin).await.unwrap();
@@ -1914,7 +1923,10 @@ mod tests {
         let Some(admin) = admin() else {
             return;
         };
-        let t = template("owt-test-unfinished");
+        // A label per process: another run's rebuild of a shared template would race
+        // this one's. The template is dropped at the end, since no later run of this
+        // label sweeps it.
+        let t = template(&format!("owt-test-unfinished-{}", std::process::id()));
         let source = format!("owt_tmpl_{}", t.digest(false));
         let first = TestSchema::cloned(env!("CARGO_MANIFEST_DIR"), &t, false)
             .await
@@ -1933,7 +1945,7 @@ mod tests {
         assert!(template_ready(&mut conn, &source).await.unwrap());
         second.close().await;
         // A build of another key whose process died, then a build that sweeps it.
-        let dead = "owt_tmpl_0000000000000abc_build";
+        let dead = &format!("owt_tmpl_{:012x}abc_build", std::process::id());
         for sql in [
             format!("DROP DATABASE IF EXISTS {dead}"),
             format!("CREATE DATABASE {dead}"),
@@ -1954,5 +1966,13 @@ mod tests {
             .expect("rebuilt");
         third.close().await;
         assert!(!database_exists(&mut conn, dead).await.unwrap());
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "ALTER DATABASE {source} WITH IS_TEMPLATE false"
+        )))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        drop_database(&mut conn, &source).await.unwrap();
+        drop_role(&mut conn, &source).await;
     }
 }

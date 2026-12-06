@@ -5543,7 +5543,7 @@ async fn existing_rows_come_through_the_constraints_migration() {
     assert_eq!(epoch, 0);
     assert_eq!(identities::list(&pool, 1).await.unwrap().len(), 1);
     let links: Vec<bool> = sqlx::query_scalar(
-        "SELECT expires_at <= created_at + interval '30 days' FROM sign_in_links", // time-lint: allow 0003's CHECK
+        "SELECT expires_at <= created_at + interval '720 hours' FROM sign_in_links",
     )
     .fetch_all(&pool)
     .await
@@ -5553,6 +5553,18 @@ async fn existing_rows_come_through_the_constraints_migration() {
         [true],
         "the century link cut, the digest-less one gone"
     );
+    let (lifetime, valid): (String, bool) = sqlx::query_as(
+        "SELECT pg_get_constraintdef(oid), convalidated FROM pg_constraint
+         WHERE conname = 'sign_in_links_lifetime'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        lifetime.contains("720:00:00"),
+        "0012's CHECK, in hours: {lifetime}"
+    );
+    assert!(valid, "complete validates 0012's CHECK");
 
     // New names are held to the lookalike rule against the old ones, and against a
     // row an older replica wrote after the migration, before complete reached it.
