@@ -455,7 +455,7 @@ async fn every_pooled_connection_is_pinned_to_utc() {
             let mut conn = pool.acquire().await.unwrap();
             owt_runtime::db::assert_utc(&mut *conn).await.unwrap();
             let utc_date: bool =
-                sqlx::query_scalar("SELECT current_date = (now() AT TIME ZONE 'UTC')::date")
+                sqlx::query_scalar("SELECT current_date = (now() AT TIME ZONE 'UTC')::date") // time-lint: allow checks the UTC pin itself
                     .fetch_one(&mut *conn)
                     .await
                     .unwrap();

@@ -206,7 +206,7 @@ pub async fn assert_utc<'e, E: sqlx::PgExecutor<'e>>(executor: E) -> sqlx::Resul
         Err(sqlx::Error::Configuration(
             format!(
                 "the database session's TimeZone is {zone:?}, not UTC: something overrides \
-                 the pool's `SET TimeZone TO 'UTC'`, and current_date would follow it"
+                 the pool's `SET TimeZone TO 'UTC'`, and the session's date would follow it"
             )
             .into(),
         ))
