@@ -773,6 +773,32 @@ mod tests {
         assert!(v["timestamp"].is_string() && v["target"].is_string());
     }
 
+    /// An RFC 3339 instant in UTC, written with `Z`: the form log stores and
+    /// `owt_time` read without guessing a zone.
+    fn assert_utc_rfc3339(stamp: &str) {
+        use time::format_description::well_known::Rfc3339;
+        let at = time::OffsetDateTime::parse(stamp, &Rfc3339)
+            .unwrap_or_else(|e| panic!("{stamp:?} is not RFC 3339: {e}"));
+        assert_eq!(at.offset(), time::UtcOffset::UTC, "{stamp}");
+        assert!(stamp.ends_with('Z'), "{stamp}");
+        let off = (time::OffsetDateTime::now_utc() - at).abs();
+        assert!(off < time::Duration::minutes(1), "{stamp} is not now");
+    }
+
+    #[test]
+    fn timestamps_are_rfc3339_in_utc() {
+        let v = json(|| tracing::info!("x"));
+        assert_utc_rfc3339(v["timestamp"].as_str().unwrap());
+
+        let opts = Options {
+            json: false,
+            ..Options::default()
+        };
+        let line = capture(&opts, || tracing::info!("x"));
+        let stamp = line.split_whitespace().next().unwrap();
+        assert_utc_rfc3339(stamp);
+    }
+
     #[test]
     fn nested_spans_list_root_first() {
         let v = json(|| {

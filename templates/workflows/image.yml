@@ -13,6 +13,9 @@ on:
 permissions:
   contents: read
 
+# Pushes tags: a repeated dispatch for one version waits for the first, never cancels it.
+concurrency: {group: "image-${{ inputs.version }}", cancel-in-progress: false}
+
 jobs:
   image:
     permissions: {contents: read, packages: write, id-token: write}

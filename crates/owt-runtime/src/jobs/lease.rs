@@ -232,7 +232,7 @@ impl Jobs {
         let task = Arc::new(task);
         self.spawn(async move {
             let mut first = true;
-            while this.wait(every, std::mem::take(&mut first)).await {
+            while this.wait(&every, std::mem::take(&mut first)).await {
                 if !(leases.acquire(&lease, ttl).await && leases.renew(&lease, ttl).await) {
                     this.record(name, Outcome::Skipped, None);
                     tracing::trace!(job = name, outcome = Outcome::Skipped.as_str(), "job tick");

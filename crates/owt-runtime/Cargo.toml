@@ -1,6 +1,6 @@
 [package]
 name = "owt-runtime"
-description = "Process plumbing apps on owt-stack share: configuration from the environment, logging and tracing, Prometheus metrics, the Postgres pool and locked migrations, background jobs across replicas, a durable job queue, serving with graceful shutdown."
+description = "Process plumbing apps on owt-stack share: configuration from the environment, logging and tracing, Prometheus metrics, the Postgres pool and locked migrations, background jobs across replicas on an injectable clock, a durable job queue, serving with graceful shutdown."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -27,6 +27,7 @@ metrics-process = { workspace = true, optional = true }
 opentelemetry = { workspace = true, optional = true }
 opentelemetry-otlp = { workspace = true, optional = true }
 opentelemetry_sdk = { workspace = true, optional = true }
+owt-time.workspace = true
 rand.workspace = true
 redis = { workspace = true, optional = true, features = ["script"] }
 rlimit.workspace = true
@@ -43,6 +44,7 @@ tracing-opentelemetry = { workspace = true, optional = true }
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+time = { workspace = true, features = ["macros", "parsing"] }
 tokio = { workspace = true, features = ["test-util"] }
 url.workspace = true
 redis = { workspace = true, features = ["script"] }

@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+# A second requeue pass waits for the first (the pass reads the runs when it starts), and
+# one waiting is replaced by a newer.
+concurrency: {group: requeue-rc, cancel-in-progress: false}
+
 jobs:
   requeue:
     permissions: {actions: write, contents: read, pull-requests: read}

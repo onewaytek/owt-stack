@@ -15,8 +15,15 @@
 //!   waits the period plus a random part of it, so replicas started together do not
 //!   hit the database in lockstep.
 //! * **Boundaries.** An [`Every::aligned`] job runs at fixed times by the wall clock
-//!   instead ("at 03:00 UTC", "every Monday"): each run waits for the next boundary,
-//!   then a random part of the jitter, so replicas do not stampede it.
+//!   instead ("at 03:00 UTC", "every Monday"), and an [`Every::daily_at`] job at a
+//!   local time of day in a zone ("at 02:00 in Chicago"): each run waits for the next
+//!   boundary, then a random part of the jitter, so replicas do not stampede it.
+//! * **The clock.** Boundaries are read from the [`Jobs::clock`], an
+//!   [`owt_time::Clock`]: the system clock unless [`Jobs::with_clock`] gives another,
+//!   such as a test's manual clock. A task that derives a date (the day it closes, a
+//!   deadline) reads the same clock, so a test can stand the whole app on a due date
+//!   or a daylight-saving day. Queue timing and SQL `now()` stamps stay on the
+//!   database's clock.
 //! * **Isolation.** Each run is its own task. An error or a panic in one run is logged
 //!   and counted (`failed`), and the loop goes on: one bad week must not stop the
 //!   clock for good.
@@ -37,18 +44,31 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use owt_time::{Clock, SystemClock, Zone};
 use rand::RngExt;
+use time::{Date, OffsetDateTime, PrimitiveDateTime, Time};
 pub use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 /// How often a job runs: once per period from when its loop starts ([`Every::new`]),
-/// or at fixed boundaries by the wall clock ([`Every::aligned`]).
-#[derive(Clone, Copy, Debug)]
+/// at fixed boundaries by the wall clock ([`Every::aligned`]), or at a local time of
+/// day in a zone ([`Every::daily_at`]).
+#[derive(Clone, Debug)]
 pub struct Every {
     period: Duration,
     jitter: Duration,
-    /// Aligned: the boundaries are the UNIX epoch's multiples of the period, plus this.
-    offset: Option<Duration>,
+    at: At,
+}
+
+/// Where an [`Every`]'s runs fall.
+#[derive(Clone, Debug)]
+enum At {
+    /// A period from the loop's start.
+    Start,
+    /// The UNIX epoch's multiples of the period, plus this offset.
+    Aligned(Duration),
+    /// This wall time each day in this zone.
+    Daily(Time, Zone),
 }
 
 /// The most an aligned schedule's default jitter is.
@@ -68,7 +88,7 @@ impl Every {
         Self {
             period,
             jitter: period / 10,
-            offset: None,
+            at: At::Start,
         }
     }
 
@@ -102,7 +122,33 @@ impl Every {
         Self {
             period,
             jitter: (period / 10).min(ALIGNED_JITTER),
-            offset: Some(from_nanos(offset.as_nanos() % period.as_nanos())),
+            at: At::Aligned(from_nanos(offset.as_nanos() % period.as_nanos())),
+        }
+    }
+
+    /// Each day at the wall time `at` in `zone`, then a random part of the jitter (up
+    /// to 10 seconds by default). For work meant to happen at a local hour that
+    /// follows daylight saving time, which [`Every::aligned`] cannot express.
+    ///
+    /// A day on which `at` does not exist (it falls in the hour the clocks skip) runs
+    /// once, at the instant `at` would have been had the clocks not moved, which the
+    /// wall reads as the skip's length later: 02:30 on the spring day in Chicago runs
+    /// at 03:30 CDT. A day on which `at` happens twice (the hour the
+    /// clocks repeat) runs once, at its first occurrence: 01:30 on the fall day in
+    /// Chicago runs at 01:30 CDT, not again at 01:30 CST. This is
+    /// [`owt_time::Resolved::compatible`]; the 23- and 25-hour days each have exactly
+    /// one run.
+    ///
+    /// Runs past boundaries skip them, the clock is read at least every minute while
+    /// waiting, and a boundary's work keys on [`Every::latest_boundary`], as for
+    /// [`Every::aligned`]. [`Every::period`] is a nominal day; [`Every::offset`] is
+    /// `None`.
+    #[must_use]
+    pub fn daily_at(at: Time, zone: Zone) -> Self {
+        Self {
+            period: DAY,
+            jitter: ALIGNED_JITTER,
+            at: At::Daily(at, zone),
         }
     }
 
@@ -120,18 +166,35 @@ impl Every {
     }
 
     /// The offset of an aligned schedule's boundaries (less than the period); `None`
-    /// for one from [`Every::new`].
+    /// for one from [`Every::new`] or [`Every::daily_at`].
     #[must_use]
     pub fn offset(&self) -> Option<Duration> {
-        self.offset
+        match self.at {
+            At::Aligned(offset) => Some(offset),
+            At::Start | At::Daily(..) => None,
+        }
     }
 
     /// The latest boundary at or before `now`: the one a run that starts at `now`
     /// was woken for, as the key of its work (the week it closes, say). `None` for a
     /// schedule from [`Every::new`], or before the first boundary after the epoch.
+    /// Pass the instant the job's clock reads (`jobs.clock().now().into()`).
     #[must_use]
     pub fn latest_boundary(&self, now: SystemTime) -> Option<SystemTime> {
-        let offset = self.offset?.as_nanos();
+        if let At::Daily(at, zone) = &self.at {
+            let now = OffsetDateTime::from(now);
+            let mut date = owt_time::local_date(now, zone).next_day()?;
+            // A boundary pushed past midnight by a gap can belong to the day before.
+            for _ in 0..4 {
+                let boundary = daily(*at, zone, date);
+                if boundary <= now {
+                    return Some(boundary.into());
+                }
+                date = date.previous_day()?;
+            }
+            return None;
+        }
+        let offset = self.offset()?.as_nanos();
         let since = now.duration_since(UNIX_EPOCH).ok()?.as_nanos();
         let period = self.period.as_nanos();
         let after = since.checked_sub(offset)?;
@@ -141,7 +204,22 @@ impl Every {
     /// The first boundary strictly after `now`. `None` for a schedule from
     /// [`Every::new`].
     fn next_boundary(&self, now: SystemTime) -> Option<SystemTime> {
-        let offset = self.offset?.as_nanos();
+        if let At::Daily(at, zone) = &self.at {
+            let now = OffsetDateTime::from(now);
+            let first = owt_time::local_date(now, zone);
+            let mut date = first.previous_day().unwrap_or(first);
+            for _ in 0..4 {
+                let boundary = daily(*at, zone, date);
+                if boundary > now {
+                    return Some(boundary.into());
+                }
+                let Some(next) = date.next_day() else { break };
+                date = next;
+            }
+            // Past the last date `time` holds: never.
+            return Some(UNIX_EPOCH + Duration::from_secs(1 << 40));
+        }
+        let offset = self.offset()?.as_nanos();
         let since = now
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -168,20 +246,20 @@ impl Every {
     }
 }
 
+/// A nominal day.
+const DAY: Duration = Duration::from_hours(24);
+
+/// The instant `at` shows on `date` in `zone`: the later side of a gap, the first
+/// occurrence in a fold.
+fn daily(at: Time, zone: &Zone, date: Date) -> OffsetDateTime {
+    owt_time::resolve(PrimitiveDateTime::new(date, at), zone).compatible()
+}
+
 /// A count of nanoseconds as a [`Duration`] (saturating, past any real time).
 fn from_nanos(nanos: u128) -> Duration {
     const NANOS: u128 = 1_000_000_000;
     let secs = u64::try_from(nanos / NANOS).unwrap_or(u64::MAX);
     Duration::new(secs, u32::try_from(nanos % NANOS).unwrap_or_default())
-}
-
-/// The wall clock, read by aligned waits; a test's clock under tokio's paused time.
-fn wall_now() -> SystemTime {
-    #[cfg(test)]
-    if let Some(now) = tests::virtual_now() {
-        return now;
-    }
-    SystemTime::now()
 }
 
 /// What one tick of a job did.
@@ -246,6 +324,7 @@ impl JobMetrics {
 pub struct Jobs {
     shutdown: CancellationToken,
     tracker: TaskTracker,
+    clock: Arc<dyn Clock>,
     #[cfg(feature = "metrics")]
     metrics: Option<Arc<JobMetrics>>,
 }
@@ -257,9 +336,34 @@ impl Jobs {
         Self {
             shutdown,
             tracker: TaskTracker::new(),
+            clock: Arc::new(SystemClock),
             #[cfg(feature = "metrics")]
             metrics: None,
         }
+    }
+
+    /// Read boundaries from `clock` instead of the system clock: a test's manual
+    /// clock, say, the same one the app's state holds. Set it before registering
+    /// jobs; a [`Jobs::child`] shares its parent's.
+    ///
+    /// An aligned or daily wait reads the clock at least once a minute, so a test
+    /// that moves a manual clock past a boundary sees the run within a minute of
+    /// tokio's time (instantly with `start_paused`, which advances it).
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// The clock the jobs read: hand it to a task that derives a date, so the task
+    /// and its schedule agree.
+    #[must_use]
+    pub fn clock(&self) -> &Arc<dyn Clock> {
+        &self.clock
+    }
+
+    fn now(&self) -> SystemTime {
+        self.clock.now().into()
     }
 
     /// Record runs under these names.
@@ -289,6 +393,7 @@ impl Jobs {
         let child = Self {
             shutdown: self.shutdown.child_token(),
             tracker: TaskTracker::new(),
+            clock: self.clock.clone(),
             #[cfg(feature = "metrics")]
             metrics: self.metrics.clone(),
         };
@@ -344,7 +449,7 @@ impl Jobs {
         let task = Arc::new(task);
         self.spawn(async move {
             let mut first = true;
-            while this.wait(every, std::mem::take(&mut first)).await {
+            while this.wait(&every, std::mem::take(&mut first)).await {
                 let task = task.clone();
                 let outcome = this.run(name, move || task()).await;
                 tracing::trace!(job = name, outcome = outcome.as_str(), "job tick");
@@ -388,7 +493,7 @@ impl Jobs {
         let task = Arc::new(task);
         self.spawn(async move {
             let mut first = true;
-            while this.wait(every, std::mem::take(&mut first)).await {
+            while this.wait(&every, std::mem::take(&mut first)).await {
                 let outcome = match try_lock(&pool, lock_id).await {
                     Ok(Some(mut conn)) => {
                         let (outcome, keep) = this.hold(name, &task, &mut conn, lock_id).await;
@@ -443,7 +548,7 @@ impl Jobs {
         self.spawn(async move {
             let mut first = true;
             let mut kept: Option<sqlx::PgConnection> = None;
-            while this.wait(every, std::mem::take(&mut first)).await {
+            while this.wait(&every, std::mem::take(&mut first)).await {
                 let locked = try_lock_dedicated(&mut kept, &connect, lock_id).await;
                 let outcome = match locked {
                     Ok(Some(conn)) => {
@@ -569,11 +674,11 @@ impl Jobs {
     /// Sleep until the next tick: a random part of the jitter first (`first`), else the
     /// period plus one; for an aligned schedule, the next boundary and then a random
     /// part of the jitter. False once shutdown is requested.
-    async fn wait(&self, every: Every, first: bool) -> bool {
-        if let Some(boundary) = every.next_boundary(wall_now()) {
+    async fn wait(&self, every: &Every, first: bool) -> bool {
+        if let Some(boundary) = every.next_boundary(self.now()) {
             // Slept in naps by tokio's monotonic clock, each checked against the wall
             // clock, so the run never starts before its boundary by the wall clock.
-            while let Ok(left) = boundary.duration_since(wall_now()) {
+            while let Ok(left) = boundary.duration_since(self.now()) {
                 if left.is_zero() || !self.sleep(left.min(ALIGNED_NAP)).await {
                     break;
                 }
@@ -688,31 +793,43 @@ async fn try_lock_dedicated<'a>(
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
     use super::*;
 
     const HOUR: Duration = Duration::from_secs(3600);
-    const DAY: Duration = Duration::from_hours(24);
 
-    thread_local! {
-        /// The wall clock a test set: this time at this paused-clock instant.
-        static CLOCK: Cell<Option<(SystemTime, tokio::time::Instant)>> = const { Cell::new(None) };
+    /// A wall clock that moves with tokio's paused one: this time at this instant.
+    #[derive(Debug)]
+    struct Paused(Mutex<(SystemTime, tokio::time::Instant)>);
+
+    impl Clock for Paused {
+        fn now(&self) -> OffsetDateTime {
+            let (wall, at) = *self.0.lock().unwrap();
+            (wall + at.elapsed()).into()
+        }
     }
 
-    /// The test's wall clock, moving with tokio's paused one. The tests run on a
-    /// current-thread runtime, so the jobs' tasks read the same thread's clock.
-    pub(super) fn virtual_now() -> Option<SystemTime> {
-        let (wall, at) = CLOCK.with(Cell::get)?;
-        Some(wall + at.elapsed())
+    impl Paused {
+        /// Set the wall clock to `since` the epoch, from now on the paused clock.
+        fn set(&self, since: Duration) {
+            *self.0.lock().unwrap() = (UNIX_EPOCH + since, tokio::time::Instant::now());
+        }
+
+        fn since(&self) -> Duration {
+            since(self.now().into())
+        }
     }
 
-    /// Set the wall clock to `since` the epoch, from now on the paused clock.
-    fn set_clock(since: Duration) {
-        let wall = UNIX_EPOCH + since;
-        CLOCK.with(|c| c.set(Some((wall, tokio::time::Instant::now()))));
+    /// Jobs on a paused wall clock standing at `since` the epoch, and that clock.
+    fn paused(since: Duration) -> (Jobs, Arc<Paused>) {
+        let clock = Arc::new(Paused(Mutex::new((
+            UNIX_EPOCH + since,
+            tokio::time::Instant::now(),
+        ))));
+        let jobs = Jobs::new(CancellationToken::new()).with_clock(clock.clone());
+        (jobs, clock)
     }
 
     fn at(secs: u64) -> SystemTime {
@@ -808,9 +925,122 @@ mod tests {
         );
     }
 
-    /// Run the paused clock forward until `done` holds (or a day of virtual time).
+    fn chicago() -> Zone {
+        Zone::parse("America/Chicago").unwrap()
+    }
+
+    fn st(t: OffsetDateTime) -> SystemTime {
+        t.into()
+    }
+
+    #[test]
+    fn a_daily_time_in_the_skipped_hour_runs_once_after_the_skip() {
+        use time::macros::{datetime, time};
+        let daily = Every::daily_at(time!(02:30), chicago());
+        assert_eq!(daily.offset(), None);
+        assert_eq!(daily.period(), DAY);
+        // 2027-03-13 02:30 CST, then 2027-03-14 03:30 CDT (02:30 never happens), then
+        // 2027-03-15 02:30 CDT: 24 hours, then 23.
+        let at = |t| daily.next_boundary(st(t)).unwrap();
+        assert_eq!(
+            at(datetime!(2027-03-13 00:00 UTC)),
+            st(datetime!(2027-03-13 08:30 UTC))
+        );
+        assert_eq!(
+            at(datetime!(2027-03-13 08:30 UTC)),
+            st(datetime!(2027-03-14 08:30 UTC))
+        );
+        assert_eq!(
+            at(datetime!(2027-03-14 08:30 UTC)),
+            st(datetime!(2027-03-15 07:30 UTC))
+        );
+        assert_eq!(
+            daily.latest_boundary(st(datetime!(2027-03-15 07:29 UTC))),
+            Some(st(datetime!(2027-03-14 08:30 UTC)))
+        );
+    }
+
+    #[test]
+    fn a_daily_time_in_the_repeated_hour_runs_once_at_its_first_occurrence() {
+        use time::macros::{datetime, time};
+        let daily = Every::daily_at(time!(01:30), chicago());
+        let at = |t| daily.next_boundary(st(t)).unwrap();
+        // 2027-11-07 01:30 CDT is 06:30 UTC; 01:30 CST at 07:30 UTC does not run.
+        assert_eq!(
+            at(datetime!(2027-11-06 07:00 UTC)),
+            st(datetime!(2027-11-07 06:30 UTC))
+        );
+        for between in [
+            datetime!(2027-11-07 06:30 UTC),
+            datetime!(2027-11-07 07:15 UTC),
+            datetime!(2027-11-07 07:30 UTC),
+        ] {
+            assert_eq!(
+                at(between),
+                st(datetime!(2027-11-08 07:30 UTC)),
+                "{between}"
+            );
+        }
+        assert_eq!(
+            daily.latest_boundary(st(datetime!(2027-11-07 07:45 UTC))),
+            Some(st(datetime!(2027-11-07 06:30 UTC)))
+        );
+        assert_eq!(
+            daily.latest_boundary(st(datetime!(2027-11-07 06:29 UTC))),
+            Some(st(datetime!(2027-11-06 06:30 UTC)))
+        );
+    }
+
+    #[test]
+    fn a_daily_time_follows_the_zone_not_utc() {
+        use time::macros::{datetime, time};
+        let utc = Every::daily_at(time!(03:00), Zone::utc());
+        assert_eq!(
+            utc.next_boundary(st(datetime!(2027-06-01 03:00 UTC))),
+            Some(st(datetime!(2027-06-02 03:00 UTC)))
+        );
+        // Kiritimati is UTC+14: its 03:00 on 2027-06-02 is 13:00 UTC the day before.
+        let ahead = Every::daily_at(time!(03:00), Zone::parse("Pacific/Kiritimati").unwrap());
+        assert_eq!(
+            ahead.next_boundary(st(datetime!(2027-06-01 12:00 UTC))),
+            Some(st(datetime!(2027-06-01 13:00 UTC)))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_daily_job_runs_once_a_day_across_the_fall_change() {
+        use time::macros::{datetime, time};
+        // 2027-11-06 00:00 CDT.
+        let (jobs, clock) = paused(since(st(datetime!(2027-11-06 05:00 UTC))));
+        let (starts, task) = recorder(&clock);
+        let daily = Every::daily_at(time!(01:30), chicago()).jitter(Duration::ZERO);
+        jobs.every_replica("nightly", daily.clone(), task);
+        until(|| starts.lock().unwrap().len() >= 3).await;
+        jobs.shutdown().cancel();
+        jobs.stopped().await;
+        let expected = [
+            datetime!(2027-11-06 06:30 UTC),
+            datetime!(2027-11-07 06:30 UTC),
+            datetime!(2027-11-08 07:30 UTC),
+        ];
+        for (&t, want) in starts.lock().unwrap().iter().zip(expected) {
+            let want = since(st(want));
+            assert!(
+                (want..want + 10 * MS).contains(&t),
+                "ran at {t:?}, want {want:?}"
+            );
+        }
+        // The task's own clock is the jobs' clock.
+        let now: SystemTime = jobs.clock().now().into();
+        assert_eq!(
+            daily.latest_boundary(now),
+            Some(st(datetime!(2027-11-08 07:30 UTC)))
+        );
+    }
+
+    /// Run the paused clock forward until `done` holds (or five days of virtual time).
     async fn until(done: impl Fn() -> bool) {
-        for _ in 0..1440 {
+        for _ in 0..5 * 1440 {
             if done() {
                 return;
             }
@@ -822,15 +1052,18 @@ mod tests {
     /// The wall times at which each run started.
     type Starts = Arc<Mutex<Vec<Duration>>>;
 
-    /// A task that records when each run starts, and those times.
-    fn recorder() -> (
+    /// A task that records when each run starts by `clock`, and those times.
+    fn recorder(
+        clock: &Arc<Paused>,
+    ) -> (
         Starts,
         impl Fn() -> std::future::Ready<anyhow::Result<()>> + Send + Sync + 'static,
     ) {
         let starts = Arc::new(Mutex::new(Vec::new()));
         let s = starts.clone();
+        let clock = clock.clone();
         let task = move || {
-            s.lock().unwrap().push(since(wall_now()));
+            s.lock().unwrap().push(clock.since());
             std::future::ready(Ok(()))
         };
         (starts, task)
@@ -838,9 +1071,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn an_aligned_job_runs_at_each_boundary_and_not_before() {
-        set_clock(hour(0).saturating_sub(500 * MS));
-        let jobs = Jobs::new(CancellationToken::new());
-        let (starts, task) = recorder();
+        let (jobs, clock) = paused(hour(0).saturating_sub(500 * MS));
+        let (starts, task) = recorder(&clock);
         jobs.every_replica(
             "hourly",
             Every::aligned(HOUR, Duration::ZERO).jitter(Duration::ZERO),
@@ -861,9 +1093,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn jitter_comes_after_the_boundary() {
-        set_clock(hour(0).saturating_sub(10_000 * MS));
-        let jobs = Jobs::new(CancellationToken::new());
-        let (starts, task) = recorder();
+        let (jobs, clock) = paused(hour(0).saturating_sub(10_000 * MS));
+        let (starts, task) = recorder(&clock);
         jobs.every_replica(
             "hourly",
             Every::aligned(HOUR, Duration::ZERO).jitter(Duration::from_secs(30)),
@@ -883,17 +1114,17 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_run_past_boundaries_skips_them() {
-        set_clock(hour(0).saturating_sub(1000 * MS));
-        let jobs = Jobs::new(CancellationToken::new());
+        let (jobs, clock) = paused(hour(0).saturating_sub(1000 * MS));
         let starts = Arc::new(Mutex::new(Vec::new()));
         let s = starts.clone();
         let runs = Arc::new(AtomicUsize::new(0));
         let r = runs.clone();
+        let c = clock.clone();
         jobs.every_replica(
             "slow",
             Every::aligned(HOUR, Duration::ZERO).jitter(Duration::ZERO),
             move || {
-                s.lock().unwrap().push(since(wall_now()));
+                s.lock().unwrap().push(c.since());
                 let first = r.fetch_add(1, SeqCst) == 0;
                 async move {
                     if first {
@@ -923,16 +1154,15 @@ mod tests {
     async fn the_wall_clock_is_waited_for_even_when_tokios_runs_ahead() {
         // The wall clock stepped back by an hour just before 11:00: the run waits for
         // 11:00 by the wall clock, though tokio's clock passed the hour it slept for.
-        set_clock(hour(0).saturating_sub(1000 * MS));
-        let jobs = Jobs::new(CancellationToken::new());
-        let (starts, task) = recorder();
+        let (jobs, clock) = paused(hour(0).saturating_sub(1000 * MS));
+        let (starts, task) = recorder(&clock);
         jobs.every_replica(
             "hourly",
             Every::aligned(HOUR, Duration::ZERO).jitter(Duration::ZERO),
             task,
         );
         tokio::time::sleep(Duration::from_millis(500)).await;
-        set_clock(hour(0).saturating_sub(HOUR + 500 * MS));
+        clock.set(hour(0).saturating_sub(HOUR + 500 * MS));
         until(|| !starts.lock().unwrap().is_empty()).await;
         jobs.shutdown().cancel();
         jobs.stopped().await;
@@ -942,9 +1172,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn shutdown_ends_a_long_aligned_wait() {
-        set_clock(hour(0));
-        let jobs = Jobs::new(CancellationToken::new());
-        let (starts, task) = recorder();
+        let (jobs, clock) = paused(hour(0));
+        let (starts, task) = recorder(&clock);
         jobs.every_replica("weekly", Every::aligned(7 * DAY, 4 * DAY), task);
         tokio::time::sleep(Duration::from_secs(5)).await;
         let asked = tokio::time::Instant::now();
@@ -972,10 +1201,10 @@ mod tests {
         let jobs = Jobs::new(CancellationToken::new());
         let minute = Every::new(Duration::from_mins(1)).jitter(Duration::ZERO);
         let (kept, task) = counter();
-        jobs.every_replica("kept", minute, task);
+        jobs.every_replica("kept", minute.clone(), task);
         let channel = jobs.child();
         let (removed, task) = counter();
-        channel.every_replica("removed", minute, task);
+        channel.every_replica("removed", minute.clone(), task);
         until(|| removed.load(SeqCst) >= 2).await;
 
         // Removed: its loop ends and stays ended; the parent's goes on.

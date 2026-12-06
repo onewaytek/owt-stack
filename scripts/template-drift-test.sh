@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/template-drift.sh against an app assembled from templates/ the way the
 # README's "Scaffolding" says: it passes, and each kind of drift (a vendored file
-# edited or missing, a caller changed outside its `# owt:app` lines, another owt-stack
+# edited or missing, a disallowed method missing from clippy.toml, a caller changed outside its `# owt:app` lines, another owt-stack
 # pin, a toolchain channel, a lint line, a group-level allow, a member crate outside
 # the workspace's lints, a dependency major, a migrations/ directory without a build.rs
 # rerun trigger) is refused. `just templates` runs it;
@@ -23,6 +23,10 @@ fresh() {
     cp "$here/templates/githooks/pre-push" .githooks/pre-push
     cp "$here/templates/rust-toolchain.toml" rust-toolchain.toml
     cp "$here/templates/owt-audit.toml" .cargo/owt-audit.toml
+    mkdir -p scripts
+    cp "$here/templates/time-lint" scripts/time-lint
+    # The app's own settings beside the template's entries.
+    { echo 'doc-valid-idents = ["OpenShift", ".."]'; cat "$here/templates/clippy.toml"; } >clippy.toml
     for f in "$here"/templates/workflows/*.yml; do
         # The app's values on its `# owt:app` lines, and the release's commit.
         sed -e "s/@PIN # vX.Y.Z/@$pin # v9.9.9/" -e 's/myapp # owt:app/shop # owt:app/' \
@@ -85,6 +89,16 @@ expect refuse "a missing rust-toolchain.toml"
 grep -q 'problem(s)' "$work/err" || { echo "FAIL a missing rust-toolchain.toml: the check stopped before its summary"; fails=$((fails + 1)); }
 fresh; rm "$work/app/.cargo/owt-audit.toml"
 expect refuse "missing base audit ignores"
+fresh; echo "# mine" >>"$work/app/scripts/time-lint"
+expect refuse "an edited scripts/time-lint"
+fresh; edit "$work/app/clippy.toml" '/"time::OffsetDateTime::date"/d'
+expect refuse "a disallowed method missing from clippy.toml"
+fresh; rm "$work/app/clippy.toml"
+expect refuse "no clippy.toml"
+fresh; mv "$work/app/clippy.toml" "$work/app/.clippy.toml"
+expect pass "the disallowed methods in .clippy.toml"
+fresh; edit "$work/app/clippy.toml" 's/^disallowed-methods = \[$/disallowed-methods = [ { path = "myapp::now", reason = "mine" },/'
+expect pass "an app's own disallowed method beside the template's"
 fresh; edit "$work/app/.github/workflows/ci.yml" 's/skip-unbuilt: true/skip-unbuilt: false/'
 expect refuse "a caller changed outside its owt:app lines"
 fresh; echo '      test-args: --features x' >>"$work/app/.github/workflows/ci.yml"
@@ -180,6 +194,29 @@ mkdir -p "$work/app/crates/m/migrations"
 expect refuse "a member crate's migrations/ without build.rs"
 cp "$here/templates/build.rs" "$work/app/crates/m/build.rs"
 expect pass "a member crate's migrations/ with templates/build.rs"
+# Concurrency groups: a duplicate or superseded run cancels itself where cancelling is
+# safe (each caller's group, and whether it cancels, is asserted), and the callers that
+# release, publish or delete queue instead.
+groups() {
+    local f=$1 want=$2 got
+    got=$(grep -c "concurrency:.*cancel-in-progress: $want" "$here/templates/workflows/$f" || true)
+    if [ "$got" -ge 1 ]; then echo "ok   $f has a cancel-in-progress: $want group"
+    else echo "FAIL $f: no concurrency group with cancel-in-progress: $want"; fails=$((fails + 1)); fi
+}
+groups pr.yml true; groups pr.yml false
+groups housekeeping.yml true; groups housekeeping.yml false
+groups release.yml false; groups rc-nightly.yml false; groups image.yml false
+groups requeue-rc.yml false
+# The rc promotion and the release never share a cancelling group.
+if grep -E 'concurrency:.*(promote-rc|release-).*cancel-in-progress: true' "$here"/templates/workflows/*.yml >/dev/null; then
+    echo "FAIL a release or rc group cancels in progress"; fails=$((fails + 1))
+else echo "ok   release and rc groups never cancel"; fi
+# owt-stack's own ci.yml: its `again` job shares the run's group, so it cannot cancel
+# itself, and only pull request runs cancel.
+if grep -q '^concurrency:' "$here/.github/workflows/ci.yml" \
+    && grep -q "cancel-in-progress: \${{ github.event_name == 'pull_request' }}" "$here/.github/workflows/ci.yml"; then
+    echo "ok   ci.yml cancels superseded pull request runs only"
+else echo "FAIL ci.yml's concurrency group"; fails=$((fails + 1)); fi
 
 # A bare `just` in an app lists the recipes: owt.just's `default`, not the first recipe
 # of the importing justfile.

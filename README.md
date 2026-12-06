@@ -6,7 +6,7 @@ Rust, Axum, SQLx on Postgres, Redis, Askama, htmx and Tailwind, deployed to Open
 | Crate | What an app gets |
 |---|---|
 | `owt-web` | the handler error type and its HTTP mapping; tokenless cross-origin protection; typed sessions sealed in an encrypted cookie; flash messages; the request as page chrome reads it; htmx fragments at their own URLs; fingerprinted static URLs; `Cache-Control` as a typed policy; security headers and a nonce-based content security policy; a response deadline and body cap; safe `?next=` redirects and http(s)-only links people supply; preference cookies (an allowed set, `Secure`, apart from the session's); the client's address behind proxies; htmx extractors (re-exported `axum-htmx`); SSE framing; pager and text helpers; shared page components (alerts, form fields, pagination, an error body) styled by semantic tokens |
-| `owt-runtime` | configuration from the environment; logging (JSON in production) and OTLP export (feature `otel`); Prometheus (feature `metrics`, default); a Redis read-through cache that never fails a request (feature `redis`); background jobs on every replica, on one at a time or on a Redis lease's holder (feature `redis`); the Postgres pool, migrations under an advisory lock, and the database's clock for outcome-deciding comparisons; serving with graceful shutdown |
+| `owt-runtime` | configuration from the environment; logging (JSON in production) and OTLP export (feature `otel`); Prometheus (feature `metrics`, default); a Redis read-through cache that never fails a request (feature `redis`); background jobs on every replica, on one at a time or on a Redis lease's holder (feature `redis`), at UTC boundaries or a local hour, on an injectable `owt_time::Clock`; the Postgres pool with every session pinned to UTC, migrations under an advisory lock, and the database's clock for outcome-deciding comparisons; serving with graceful shutdown |
 | `owt-auth` | sign-in throttling by address and account; a guard for anonymous forms (honeypot, Turnstile, a budget per address); Argon2id hashing off the runtime with bounded concurrency and a decoy check for unknown accounts; OAuth 2 sign-in with PKCE (Google, Discord, Twitch, any OIDC); JWT bearer verification against a JWKS |
 | `owt-accounts` | the `accounts` table and its migration; create and authenticate (decoy check, rehash, username or email); sessions revoked by epoch (sign out everywhere, password change, deactivation); the `Signed`, `Staff` and `Maybe` extractors over one load per request; provider identities linked to accounts; local and system accounts an app reaches by a key of its own, with no password; one-time sign-in links, and the addresses an account has proven by one (`confirmed_emails`); roles (user, staff, and the app's own, with the `Holds<R>` extractor); the staff accounts admin; the operator's account commands as a clap subcommand (feature `cli`); sign-in with a provider (routes, configuration, buttons, connections) |
 | `owt-crypt` | envelope field encryption: XChaCha20-Poly1305 field seals under data keys per tenant wrapped by a KEK, ciphertexts bound to their table, column and row, key versions with rotation, re-encryption and rewrap jobs, HMAC blind indexes for equality search, zeroized keys; a local KEK for development and staging, and a YubiHSM 2 KEK (feature `yubihsm`) |
@@ -14,9 +14,10 @@ Rust, Axum, SQLx on Postgres, Redis, Askama, htmx and Tailwind, deployed to Open
 | `owt-mail` | outgoing email: one `Mailer` over SMTP (lettre), Resend or SES, plain text with an HTML alternative, recipients parsed as mailboxes (no header injection), a timeout, credentials kept out of `Debug`; an in-memory outbox and a failing transport for tests; an allowlist for demo deployments; a not-configured mode callers report instead of failing |
 | `owt-llm` | model APIs: Anthropic Messages (typed requests, prompt-cache breakpoints, structured output, streaming) OpenAI text (Responses API: structured output, conversation chaining) and OpenAI image generation and edits; `from_env` with the SDKs' variable names; retries honouring `retry-after`, timeouts, a host allow-list with no redirects, an observer for budgets and ledgers, logs and `Debug` without prompts or answers; a fake transport for tests |
 | `owt-audit` | an append-only, hash-chained audit log: one chain per tenant, SHA-256 over a canonical encoding, triggers that refuse changes, a verifier (and its clap subcommand, feature `cli`), and anchoring of the chain heads to external write-once storage |
+| `owt-time` | civil time: validated IANA zones (`Zone`, as sqlx `text` and serde), an injectable `Clock`, a zone's today and half-open day bounds (23, 24 or 25 hours), DST gaps and folds resolved by named policy, deadlines due through local midnight, business days over a `Calendar` of open weekdays and closures (US federal holidays on request), canonical `AT TIME ZONE` SQL fragments, zone-labelled formatting; the tz database compiled in |
 | `owt-change` | change requests from a site's own pages: a floating "Request a change" button for signed-in admins, and the endpoint that forwards what they ask, with who asked, to a work tracker under the site's key |
 | `owt-bus` | topic fan-out to a replica's sockets and streams, across replicas over Redis pub/sub, with heartbeat, resubscription and resync |
-| `owt-test` | an in-process client with a cookie jar, signed in as an account without Argon2; account fixtures; the router on an ephemeral port; golden-page snapshots; page/fragment agreement; the browser fetches nothing from another origin, vendored files match their pins, and every class a template names is defined |
+| `owt-test` | an in-process client with a cookie jar, signed in as an account without Argon2; account fixtures; the router on an ephemeral port; golden-page snapshots; page/fragment agreement; the browser fetches nothing from another origin, vendored files match their pins, and every class a template names is defined; a `ManualClock`, zones either side of UTC and DST days, and a check that no column stores a timestamp without a zone |
 
 Outside the crates:
 
@@ -39,6 +40,7 @@ Outside the crates:
 | `templates/owt.just`, `templates/justfile`, `templates/compose.yaml` | the commands every app answers to (`just check`, `just audit`, `just db`, `just dev-db`, `just dev`, `just hooks`, `just drift`), vendored verbatim as `owt.just` and imported by the app's own `justfile`, and Postgres and Redis for them ("Scaffolding") |
 | `templates/githooks/pre-push` | an app's `.githooks/pre-push`: `cargo fmt --check`, CI's commit-message rules and the app's own `.githooks/pre-push.d/*` before every push |
 | `templates/rust-toolchain.toml`, `templates/owt-audit.toml`, `templates/lints.toml`, `templates/crypto-profile.toml` | the toolchain pin (owt-stack's own), the advisories owt-stack's crates bring (owt-stack's `.cargo/audit.toml`, vendored as `.cargo/owt-audit.toml`), the lint table every app's `Cargo.toml` carries, and the optimised cryptography crates of its dev profile |
+| `templates/time-lint`, `templates/clippy.toml` | the time rules as checks ("Time and dates"): the SQL lint every app vendors as `scripts/time-lint`, on a per-file baseline that may only fall, and the disallowed methods (the server's zone, an instant's date or wall time without a zone, a fixed offset) every app's `clippy.toml` carries; owt-stack's own `clippy.toml` is the template |
 | `templates/workflows/` | the app's workflow callers (`ci`, `pr`, `rc`, `rc-nightly`, `release`, `image`, `requeue-rc`, `housekeeping`): verbatim but for lines ending in `# owt:app` and the owt-stack pin |
 | `templates/build.rs` | the build script of an app crate with `migrations/`: rebuilds when a migration file is added, so `sqlx::migrate!()` embeds it ("Rolling deploys" and the paragraph after it) |
 | `templates/CLAUDE.md` | the skeleton of an app's `CLAUDE.md`: one heading set for every repository's orientation for agents |
@@ -57,6 +59,7 @@ Outside the crates:
 | `templates/openshift/restore-drill.sh` | proves a backup restores, on throwaway clusters, and rehearses a Postgres major upgrade |
 | `templates/openshift/monitoring.yaml` | Prometheus scraping for the app's metrics and its Postgres (needs `monitoring-edit`) |
 | `tailwind/owt.css` | font stacks, htmx state variants (`htmx-request:opacity-50`), and the `owt-*` classes the shared components and the change-request button use |
+| `js/owt-time.js` | in the npm package: rewrites each `owt_web::text::time_tag` element into the viewer's own zone, labelled ("Text in pages") |
 
 Every Rust example below is compiled by `cargo test` (the `readme` crate includes this
 file as its docs), so an API change that breaks these instructions fails CI.
@@ -78,6 +81,7 @@ owt-storage = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.5" 
 owt-audit = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.5" }
 owt-mail = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.5" }
 owt-llm = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.5" }
+owt-time = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.5" }
 
 # The app's own: static files, compression. Request logs are owt_web::trace's.
 tower-http = { version = "0.7", features = ["fs", "compression-gzip", "compression-br"] }
@@ -90,6 +94,7 @@ owt-test = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.5" }
 `owt-runtime`'s features: `metrics` (default) for Prometheus, `otel` for trace export,
 `redis` for leases and leased jobs.
 `owt-crypt`'s: `yubihsm` for `YubiHsmKek` (it builds libusb from source when the system has none, so it needs a C compiler).
+`owt-time`'s: `sqlx` for `Zone` as a `text` column, `serde` for `Zone` as a string.
 `owt-change`'s: `accounts` (default) for `owt_accounts::Staff` as its admin.
 `owt-accounts`' `test-util` (off by default, for `[dev-dependencies]`) gives the admin's
 view models an `example()` each, for an app's tests of its own templates, and
@@ -252,6 +257,16 @@ for a refused connection, so the worst case is a little over a minute, inside th
 template's five-minute startup probe. `connect_within(url, patience)` sets another
 bound (`Duration::ZERO` tries once).
 
+Every connection's session `TimeZone` is UTC: the pool runs `SET TimeZone TO 'UTC'`
+on each new connection (sqlx also asks for UTC at startup), and `connect` fails,
+without retrying, when `SHOW TimeZone` on a connection says anything else
+(`db::assert_utc`, which a `connect_lazy` pool calls once the database answers). So
+`current_date`, `now()::date` and a `timestamptz` cast to text are the UTC ones on every
+server, whatever its or the role's `timezone`; a local date is always explicit (see
+"Time and dates"). A pooler that sends statements to sessions that never ran the `SET`
+(`PgBouncer` in transaction mode) fails that check at start-up instead of shifting
+dates by the server's zone.
+
 `PoolConfig` also bounds what one request can hold. `acquire_timeout` is 5 s, so a
 saturated pool fails a request in seconds instead of holding it to the request
 deadline. Every connection carries Postgres's `statement_timeout` (30 s, the `Limits`
@@ -372,8 +387,9 @@ pub fn router(key: cookie::Key, assets: Assets, cross_origin: CrossOrigin, pool:
     // is a step before launch, since report-only blocks nothing. `report_to` keeps the
     // reports coming once enforced, so breakage in the field reaches the log.
     let csp = Csp::new().report_only(true).report_to("/csp-reports");
-    // The report route: outside the session and `CrossOrigin`, since reports carry no
-    // cookies and may come from a browser's own uploader.
+    // The report route: outside the session and `CrossOrigin`, since reports may come
+    // from a browser's own uploader without `Origin` (a same-origin one can carry
+    // cookies; the route never reads them).
     let reports = csp.reports();
     let routes = Router::new()
         .route("/healthz", get(owt_web::healthz))
@@ -1133,11 +1149,15 @@ async fn games(layout: Layout) -> String {
 
 `owt_web::text` holds the small renderings pages repeat. A moment is a `SystemTime`
 (a `time::OffsetDateTime` or `chrono::DateTime<Utc>` converts with `.into()`); every
-rendering is UTC and rounds down, so two pages show one moment alike.
+rendering rounds down, so two pages show one moment alike. `utc_minute` and `iso_date`
+are UTC; `minute`, `date` and `time_tag` take the `owt_time::Zone` whose day the page
+means and label it ("Time and dates").
 
 | function | gives |
 |---|---|
 | `utc_minute(t)`, `iso_date(t)` | `2026-10-20 14:05 UTC`, `2026-10-20` |
+| `minute(t, &zone)`, `date(t, &zone)` | `2026-10-20 9:05 AM CDT`, and the moment's date in `zone` (near midnight not UTC's) |
+| `time_tag(t, &zone, Show::Minute)` (or `Show::Date`) | `<time datetime="2026-10-20T14:05:00.000000Z" data-owt-local="minute">2026-10-20 9:05 AM CDT</time>`, markup Askama renders as it is (no `\|safe`) |
 | `ago(t, &words)`, `until(t, &words)` | `5 minutes ago`, `in 2 days`: the largest whole unit (a month is 30 days, a year 365); under a minute, or the wrong way round, is `words.now` |
 | `ago_at(t, now, &words)`, `until_at(..)` | the same from a `now` the caller holds (tests, a page rendered once) |
 | `plural(n, "game", "games")` | the first word for 1, else the second |
@@ -1169,6 +1189,32 @@ like_escape(q.trim())
 ```
 
 Pass the escaped term as a bound parameter, never spliced into the SQL.
+
+**Times in the viewer's zone.** A consumer app, where the person's own clock is the
+right one, renders its moments with `time_tag` in a sensible default zone (the
+account's, or UTC) and serves the npm package's `js/owt-time.js` (copy it from
+`node_modules/@onewaytek/owt-stack/js/` into `static/js/` beside the vendored scripts,
+and load it with `defer`). The script rewrites each element's text into the browser's
+zone in the same shape (`2026-10-20 9:05 AM CDT`, or the date alone), keeps the
+server's rendering as the `title`, and runs again on every htmx swap; without it the
+server's labelled rendering stays. A zone the browser has no abbreviation for reads as
+an offset (`GMT+14`). A page whose times follow an owner's zone (a practice, a
+location, a deadline) renders them with `minute`/`date` in that zone and does not use
+the script.
+
+```rust
+use std::time::SystemTime;
+use askama::Template;
+use owt_time::Zone;
+
+#[derive(Template)]
+#[template(ext = "html", source = r#"
+<li>{{ owt_web::text::time_tag(self.at, self.zone, owt_web::text::Show::Minute) }}</li>"#)]
+struct Item<'a> { at: SystemTime, zone: &'a Zone }
+
+let item = Item { at: SystemTime::UNIX_EPOCH, zone: &Zone::utc() };
+assert!(item.render().unwrap().contains(r#"<time datetime="1970-01-01T00:00:00.000000Z""#));
+```
 
 **Links people supply** (a profile's website, an event's page) go through
 `owt_web::redirect::web_url` before they become an `href`: it returns the parsed URL
@@ -5058,6 +5104,195 @@ letters, digits, `_`, `.` and `-` (`Bus::redis` refuses others): the subscriptio
 the pattern `<prefix>:*`, so a `*`, `?`, `[` or `:` in it would hear other
 deployments' channels.
 
+### Time and dates
+
+`owt-time` holds the stack's one rule for civil time: **an instant becomes a date
+only through an explicit zone, and "now" becomes "today" only through an explicit
+zone.** Instants are `time::OffsetDateTime` in `timestamptz` columns; civil dates
+(`due_on`, a date of birth) are `time::Date` in `date` columns; a zone is an
+`owt_time::Zone` in a `text` column. Rules stated in days ("due in 30 days", "a
+business day", "this week", an age) are computed on civil dates in the owner's zone,
+never by adding hours to an instant or by taking UTC's date. The zone rules are jiff's
+bundled copy of the tz database, compiled into the binary (no `tzdata` in the image);
+a test checks that they agree with Postgres's. `docs/owt-time-DESIGN.md` gives the
+model and the reasons.
+
+<!-- x-release-please-start-version -->
+```toml
+[dependencies]
+owt-time = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.16.5", features = ["sqlx", "serde"] }
+```
+<!-- x-release-please-end -->
+
+Features: `sqlx` (`Zone` as a Postgres `text` value, decoded with validation) and
+`serde` (`Zone` as a string).
+
+```rust
+use owt_time::{Calendar, Clock, Deadline, DeadlineStatus, SystemClock, Zone};
+use owt_time::{day_bounds, resolve, today, Occurrence, Resolved};
+use time::macros::{date, datetime};
+
+// A zone is a geographic IANA name or UTC: not `CST`, not `+05:00`. Legacy names
+// of a place (`US/Central`, `Australia/NSW`) parse to its current name.
+let zone: Zone = "America/Chicago".parse().unwrap();
+assert!("CST".parse::<Zone>().is_err());
+assert_eq!("US/Central".parse::<Zone>().unwrap(), zone);
+
+// The owner's today, from an injected clock (the app state holds an Arc<dyn Clock>).
+let clock = SystemClock;
+let _today = today(&clock, &zone);
+
+// The instants of a local day, half-open, for `at >= $1 AND at < $2`: 23 hours on
+// the spring change, 25 in the fall. Never `start + 24 h`.
+let day = day_bounds(date!(2027 - 03 - 14), &zone);
+assert_eq!(day.start, datetime!(2027-03-14 06:00 UTC));
+assert_eq!(day.end - day.start, time::Duration::hours(23));
+
+// A typed wall time must happen exactly once: a gap (never happens) and a fold
+// (happens twice) are refused with a message the form can show, and `choose` takes
+// the occurrence the person then picks. `compatible()` is the never-failing policy
+// for computed times.
+assert!(resolve(datetime!(2027-03-14 02:30), &zone).for_entry(&zone).is_err());
+let fold = resolve(datetime!(2027-11-07 01:30), &zone);
+assert!(matches!(fold, Resolved::Fold { .. }));
+assert_eq!(
+    fold.for_entry(&zone).unwrap_err().to_string(),
+    "2027-11-07 01:30 happens twice in America/Chicago: CDT (-05:00) or CST (-06:00)"
+);
+assert_eq!(fold.choose(Occurrence::Later), Some(datetime!(2027-11-07 07:30 UTC)));
+
+// Calendar days from a civil start; due through 23:59 local, overdue from 00:00.
+let deadline = Deadline::after(date!(2027 - 01 - 01), 30);
+assert_eq!(deadline.due(), date!(2027 - 01 - 31));
+assert_eq!(deadline.status(date!(2027 - 01 - 31)), DeadlineStatus::DueToday);
+assert_eq!(deadline.overdue_from(&zone), datetime!(2027-02-01 06:00 UTC));
+
+// Business days: open weekdays minus closures the app keeps; federal holidays only
+// when the app asks for them. Exclusive of the start day, inclusive of the end.
+let calendar = Calendar::weekdays()
+    .with_closures([date!(2027 - 03 - 17)])
+    .with_us_federal_holidays(2027..=2027);
+assert_eq!(calendar.business_days_between(date!(2027 - 03 - 12), date!(2027 - 03 - 19)), 4);
+assert_eq!(calendar.add_business_days(date!(2027 - 07 - 02), 1), date!(2027 - 07 - 06));
+```
+
+| function | gives |
+|---|---|
+| `today(clock, &zone)` | the civil date now in `zone` |
+| `local_date(t, &zone)`, `local_date_time(t, &zone)`, `in_zone(t, &zone)` | an instant's civil date, wall time, or the instant at the zone's offset |
+| `day_bounds(d, &zone)`, `range_bounds(from, to_inclusive, &zone)` | half-open `Range<OffsetDateTime>` in UTC |
+| `resolve(wall, &zone)` | `Resolved::Unique`, `Gap { earlier, later }` or `Fold { earlier, later }`; `.unique()`, `.for_entry(&zone)` (refuses gaps and folds with an `EntryError` naming both offsets), `.choose(Occurrence::Earlier \| Later)` (the occurrence a person picked), `.compatible()` (gap moves forward, first of a fold) |
+| `Deadline::after(start, days)`, `.on(due)`, `.extended(days)` | a civil due date; `.status(today)` is `OnTime { days_left }`, `DueToday` or `Overdue { days }`; `.overdue_from(&zone)` is the instant it is missed |
+| `Calendar::weekdays()`, `Calendar::new(weekdays)` | `.with_closures(..)`, `.with_us_federal_holidays(years)`, `.is_business_day(d)`, `.business_days_between(from, to)`, `.add_business_days(d, n)` |
+| `calendar::us_federal_holidays(year)` | the eleven holidays of 5 U.S.C. 6103 with their observed dates |
+| `week_of(d, first_weekday)`, `age_on(dob, on)` | a week as `Range<Date>`; whole years, rising on the birthday |
+| `Zone::offset_at(t)`, `Zone::abbreviation_at(t)`, `Zone::all()` | the offset and abbreviation in force; every accepted name (for a select box or a CHECK list) |
+| `fmt::minute(t, &zone)`, `fmt::date(d)`, `fmt::rfc3339(t)` | `2027-03-14 3:05 PM CDT`, `2027-03-14`, `2027-03-14T20:05:00.000000Z` |
+
+**In SQL.** Compute "today" in Rust and bind it; never use `CURRENT_DATE`, `ts::date`
+or two-argument `date_trunc`, which read the session's `TimeZone` (UTC on an owt-runtime
+pool, so they give the UTC date, which is the wrong one for most owners). `owt_time::sql`
+writes the canonical fragments from SQL expressions (a placeholder or a column, never
+user input), for a statement that spans owners in several zones or filters by local
+day:
+
+```rust,no_run
+# async fn f(pool: sqlx::PgPool, zone: owt_time::Zone, day: time::Date) -> sqlx::Result<()> {
+use owt_time::sql;
+
+// Uses a plain b-tree index on `at`.
+let query = format!("SELECT count(*) FROM events WHERE {}", sql::on_day("at", "$1", "$2"));
+let (n,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(query))
+    .bind(day)
+    .bind(&zone)
+    .fetch_one(&pool)
+    .await?;
+// Each practice's own today, in one statement over many zones.
+let _per_owner = format!("SELECT id FROM practices WHERE due_on < {}", sql::today("timezone"));
+# let _ = n; Ok(()) }
+```
+
+Postgres resolves a typed wall time in a fold to its *second* occurrence and a gap
+like `compatible()`, silently: `'2027-11-07 01:30'::timestamp AT TIME ZONE
+'America/Chicago'` is 01:30 CST, where `compatible()` gives 01:30 CDT, an hour
+earlier, and `for_entry(&zone)` asks which. Resolve a time a person enters in Rust with
+`resolve(..).for_entry(&zone)`, show the error on the form when it refuses, and bind
+the instant (after `choose` for a fold). For day bounds use `sql::day_start`/`sql::day_end` (or bind `day_bounds`),
+not a hand-written `d::timestamp AT TIME ZONE z`, which starts a day at the second
+midnight where clocks fall back onto midnight (Atlantic/Azores).
+
+**In tests.** `owt_test::clock::ManualClock` is a `Clock` the test sets and advances;
+clones share one instant, so the test keeps one and the app holds another as its
+`Arc<dyn Clock>`. `owt_test::zones` has `AHEAD` (Pacific/Kiritimati, UTC+14), `BEHIND`
+(Pacific/Pago_Pago, UTC-11), `CHICAGO`, `NEW_YORK`, `UTC`, `for_each_zone`, and the
+DST days `dst::CHICAGO_SPRING_2027` (23 hours, 02:00 skipped) and
+`dst::CHICAGO_FALL_2027` (25 hours, 01:00 repeated). After migrating, an app's test
+calls `owt_test::time_columns::assert_time_columns(pool, &[])`, which fails on any
+`timestamp without time zone` or `timetz` column (a deliberate civil date-time goes in
+the allow-list as `table.column`).
+
+```rust
+use owt_test::clock::ManualClock;
+use owt_test::zones::{for_each_zone, dst, CHICAGO};
+use owt_time::{today, Deadline};
+
+let due = dst::CHICAGO_SPRING_2027.date;
+let clock = ManualClock::at_local(due, 23, 59, &CHICAGO);
+assert!(!Deadline::on(due).is_overdue(today(&clock, &CHICAGO)));
+clock.advance(time::Duration::minutes(1));
+assert!(Deadline::on(due).is_overdue(today(&clock, &CHICAGO)));
+
+for_each_zone(|zone| {
+    let clock = ManualClock::at_local(due, 0, 0, zone);
+    assert_eq!(today(&clock, zone), due);
+});
+```
+
+**Checks.** Three keep an app to the rule, each from the scaffolding ("Scaffolding"):
+
+- **clippy** (`templates/clippy.toml`, in the app's `clippy.toml`): `disallowed-methods`
+  refuses whatever turns an instant into a civil date or a wall time without a named
+  zone: the server's zone (`OffsetDateTime::now_local`, `UtcOffset::current_local_offset`,
+  chrono's `Local`, `Utc::today`, jiff's `Zoned::now`, `TimeZone::system`), an
+  instant's calendar fields in the offset it carries (`OffsetDateTime::date`, `time`,
+  `weekday`, `year`, `month`, `day`, `hour`, `to_calendar_date` and the rest, the same
+  on `UtcDateTime`, chrono's `date_naive`, `naive_utc`, `naive_local`), and a fixed
+  offset standing in for a zone (`to_offset`, `checked_to_offset`, chrono's
+  `with_timezone`). Instants are not restricted: `now_utc()`, `SystemTime::now()` and
+  SQL's `now()` stay for bookkeeping (a TTL, a token's expiry, `created_at`), and a
+  date taken from the OS clock (`now_utc().date()`) is caught at `.date()`; civil-date
+  logic takes the injected `owt_time::Clock`, so a test can stand on any day. A
+  deliberate exception is `#[expect(clippy::disallowed_methods, reason = "...")]` with
+  why. owt-time itself is the one crate exempt.
+- **`scripts/time-lint`** (`just time-lint`, part of `check`): SQL in the tracked
+  `*.sql` and `*.rs` files that takes a date or a wall time from the session's zone
+  (`current_date`, `localtimestamp`, `x::date` and `to_char(`/`extract(dow ...` without
+  `AT TIME ZONE` on the line, two-argument `date_trunc`, `+ interval '30 days'`) or
+  stores a time without one (`timestamp`, `timestamp without time zone`, `timetz`). A
+  deliberate line carries `-- time-lint: allow <reason>`. It is a heuristic; the clippy
+  rules and the schema check are the hard ones.
+- **The schema** (`owt_test::time_columns::assert_time_columns`, above), in the app's
+  migration test.
+
+The SQL lint and clippy go on a ratchet while an app adopts them, then hard-fail.
+`just time-lint --update` writes `.time-lint-baseline` (`<count> <path>` per file with
+findings); a file with more findings than its line fails, and so does one with fewer
+until the line is lowered, so the counts only fall. A clippy site the app has not fixed
+yet takes `#[expect(clippy::disallowed_methods, reason = "time baseline: ...")]`, which
+the lint counts against the same file. An applied migration keeps its line for good; a
+new file starts at zero. When `--update` finds nothing it removes the file, and from
+then on every finding fails.
+
+```sql
+-- A civil date the statement means: bound from owt_time::today(&clock, &zone).
+SELECT id FROM requests WHERE due_on < $1;
+-- Or, across owners, in each one's zone (owt_time::sql::today("p.timezone")).
+SELECT r.id FROM requests r JOIN practices p ON p.id = r.practice
+ WHERE r.due_on < (now() AT TIME ZONE p.timezone)::date;
+-- Deliberate, on the line itself: an export's UTC day.
+SELECT count(*) FROM events WHERE at::date = $1; -- time-lint: allow the export is UTC
+```
+
 ### Background jobs
 
 Every replica runs the same binary, so a periodic task runs everywhere unless it
@@ -5179,6 +5414,7 @@ already done:
 ```rust,no_run
 use std::time::{Duration, SystemTime};
 use owt_runtime::jobs::{CancellationToken, Every, Jobs};
+use owt_time::Clock;
 
 # async fn demo(pool: sqlx::PgPool) {
 const HOUR: Duration = Duration::from_hours(1);
@@ -5187,11 +5423,12 @@ let jobs = Jobs::new(CancellationToken::new());
 
 // Each Monday at 03:00 UTC, once, whichever replica gets there first.
 let weekly = Every::aligned(7 * DAY, 4 * DAY + 3 * HOUR);
-let p = pool.clone();
+let (p, key, clock) = (pool.clone(), weekly.clone(), jobs.clock().clone());
 jobs.singleton("close_week", weekly, pool.clone(), 7_210_002, move || {
-    let p = p.clone();
+    let (p, key, clock) = (p.clone(), key.clone(), clock.clone());
     async move {
-        let Some(week) = weekly.latest_boundary(SystemTime::now()) else { return Ok(()) };
+        let now = SystemTime::from(clock.now());
+        let Some(week) = key.latest_boundary(now) else { return Ok(()) };
         let week = week.duration_since(SystemTime::UNIX_EPOCH)?.as_secs() as i64;
         let mut tx = p.begin().await?;
         let fresh = sqlx::query("INSERT INTO closed_weeks (starts) VALUES (to_timestamp($1)) ON CONFLICT DO NOTHING")
@@ -5206,6 +5443,47 @@ jobs.singleton("close_week", weekly, pool.clone(), 7_210_002, move || {
         Ok(())
     }
 });
+# }
+```
+
+**At a local hour.** `Every::daily_at(time, zone)` runs each day at a wall time in an
+`owt_time::Zone`, following daylight saving time, where `aligned` boundaries are UTC.
+The 23- and 25-hour days each run once: a time the clocks skip runs at the instant it
+would have been (02:30 on the spring day in Chicago runs at 03:30 CDT), and a time the
+clocks repeat runs at its first occurrence only (01:30 CDT, not 01:30 CST again). The
+rest is as for `aligned`: jitter after the boundary (up to 10 seconds), missed
+boundaries skipped, `latest_boundary` as the key of the day's work.
+
+**The clock.** Boundaries are read from `Jobs::clock()`, an `Arc<dyn owt_time::Clock>`:
+`SystemClock` unless `Jobs::with_clock` sets another. Give it the clock the app state
+holds, and hand that clock to any task that derives a date (the day it closes, a
+deadline it checks), so a test that moves an `owt_test::clock::ManualClock` moves the
+schedule and the task together. An aligned or daily wait reads the clock at least once
+a minute, so a test that sets the clock past a boundary sees the run within a minute of
+tokio's time (at once under `start_paused`). Bookkeeping instants stay on the
+database's clock: queue timing, `DEFAULT now()` stamps, `db::now`.
+
+```rust,no_run
+use std::sync::Arc;
+use owt_runtime::jobs::{CancellationToken, Every, Jobs};
+use owt_time::{Clock, SystemClock, Zone};
+
+# fn demo() -> anyhow::Result<()> {
+let clock: Arc<dyn Clock> = Arc::new(SystemClock); // a ManualClock in tests
+let jobs = Jobs::new(CancellationToken::new()).with_clock(clock.clone());
+let chicago: Zone = "America/Chicago".parse()?;
+let at_two = time::Time::from_hms(2, 0, 0)?;
+let c = clock.clone();
+let z = chicago.clone();
+jobs.every_replica("reminders", Every::daily_at(at_two, chicago), move || {
+    let today = owt_time::today(&c, &z);
+    async move {
+        // ... send the reminders due `today`, idempotently.
+        let _ = today;
+        Ok(())
+    }
+});
+# Ok(())
 # }
 ```
 
@@ -5793,10 +6071,11 @@ just hooks        # git uses .githooks/: pre-push checks formatting and commit m
 just db           # Postgres 18 and Redis 8 (compose.yaml), then the migrations
 eval "$(just dev-db)"  # or: a migrated database of this worktree's own on a shared server
 just dev          # the app, with the stylesheet rebuilt on change
-just check        # the gate: fmt, audit, clippy, rustdoc, .sqlx freshness, tests
+just check        # the gate: fmt, time-lint, audit, clippy, rustdoc, .sqlx freshness, tests
 just test --test worlds
 just prepare      # regenerate .sqlx/ after changing a query
 just drift        # the vendored scaffolding against the owt-stack release Cargo.lock pins
+just time-lint --update  # rewrite .time-lint-baseline after fixing findings ("Time and dates")
 ```
 
 **Scaffolding:** the files every app shares are vendored from `templates/` at the
@@ -5811,6 +6090,8 @@ release the app pins, verbatim, and checked: `rust-ci.yml`'s `template-drift` st
 | `githooks/pre-push` | `.githooks/pre-push` | byte for byte |
 | `rust-toolchain.toml` | `rust-toolchain.toml` | byte for byte (owt-stack's channel) |
 | `owt-audit.toml` | `.cargo/owt-audit.toml` | byte for byte |
+| `time-lint` | `scripts/time-lint` | byte for byte |
+| `clippy.toml` | `clippy.toml` (or `.clippy.toml`) | every `path` of its `disallowed-methods` present; the app keeps its own settings and entries beside them |
 | `crypto-profile.toml` | the root `Cargo.toml`'s `[profile.dev.package.*]` | each section whose package is in the app's `Cargo.lock`, with `opt-level = 3` (a package the lockfile lacks is left out) |
 | `workflows/<name>.yml` | `.github/workflows/<name>.yml` (or `.yaml`) | but for lines ending in `# owt:app`, and every owt-stack `uses:` (in any `*.yml` or `*.yaml` workflow) pinned at the `Cargo.lock` commit; `ci.yml` required, the others when present |
 | `lints.toml` | `Cargo.toml`'s `[lints.*]` or `[workspace.lints.*]` | every line present with its value; the app may add single-lint allows of its own, never a group-level one (`all`, `pedantic`, `correctness`, `suspicious`, `style`, `complexity`, `perf`, `cargo`, `nursery`, `restriction`, rust's `warnings`), in any `Cargo.toml`; with `[workspace.lints.*]`, every member crate (and a root package) carries `[lints] workspace = true` |
@@ -5846,6 +6127,18 @@ css_watch := "npm run css:watch"  # `just dev`'s stylesheet watcher: Tailwind's 
 A workflow caller's app-specific values (the database, the binary, a cron minute of the
 app's own) sit on lines ending in `# owt:app`, and an input of the app's own is added
 the same way; everything else, comments included, is the template's.
+
+**Concurrency groups:** the callers cancel what a newer run supersedes and queue what
+must finish. `pr.yml` groups its checks and commit lint by pull request number with
+`cancel-in-progress: true`, so a newer push cancels the older run (the rc promotion keeps
+the queued `promote-rc` group, which never cancels); `housekeeping.yml` groups its artifact
+cleanup by branch and cancels (the six-hourly sweep catches a cleanup skipped), cancels a
+pull request's ghcr dry run, and queues a scheduled prune and `ghcr-delete`; `release.yml`,
+`rc-nightly.yml`, `image.yml` and `requeue-rc.yml` queue and never cancel, so no half-published
+image or tag results. owt-stack's own `ci.yml` and `chart.yml` cancel a superseded pull
+request run and queue main's; `again` runs in the same run as `ci`, so a group never
+cancels it. The groups are verbatim template lines, not `# owt:app` ones; an app gets them
+by re-vendoring at its next owt-stack bump, and `scripts/template-drift-test.sh` asserts them.
 
 **Cron slots:** the templates' schedules (`release.yml` `30 0`, `rc-nightly.yml`
 `45 1`, `requeue-rc.yml` `23 7,19`, `housekeeping.yml` `41 */6` and `17 5 * * 1`) are
@@ -7897,10 +8190,26 @@ The router example under "Wiring an app" composes the layers; beyond it:
   the session and `CrossOrigin`. Each violation is one WARN line, `content security
   policy violation`, with `directive` (the effective one), `blocked` (the origin, a
   scheme such as `data:`, or `inline`/`eval`, never a path or query), `document` (the
-  page's path without its query, opaque segments masked) and `disposition` (`enforce`
-  or `report`); samples, referrers and full URLs are never logged, and at most ten
-  lines come from one request (the rest counted in `more`). The route needs no
-  authentication and bounds itself: a body over 64 KiB is a 413, more than 60
+  page's path without its query or fragment, every segment with a digit or an opaque
+  one masked: `/items/42/edit` is logged as `/items/{masked}/edit`) and `disposition`
+  (`enforce` or `report`); samples, referrers and full URLs are never logged, and at
+  most ten lines come from one request (the rest counted in `more`). A name typed into
+  a URL by hand (`/clients/smith`) is a lower-case word the default cannot tell from a
+  route; `mask_with` adds the app's own rule, which masks more and never less, such as
+  an allow-list of route words:
+
+  ```rust
+  use owt_web::headers::Csp;
+  const ROUTE_WORDS: &[&str] = &["clients", "notes", "edit", "new"];
+  // `/clients/smith/notes` is logged as `/clients/{masked}/notes`.
+  let _csp = Csp::new()
+      .report_to("/csp-reports")
+      .mask_with(|seg| !ROUTE_WORDS.contains(&seg));
+  ```
+
+  The route never reads a report's cookies (a same-origin one can carry them) and
+  needs no authentication; it bounds itself: a body over 64 KiB is a 413 (masking
+  reads the parsed report, so it cannot push an accepted body over the cap), more than 60
   reports a minute from one client (an IPv6 /64 is one client; every client shares one
   budget without `ConnectInfo`) a 429, any other content type a 415.
   htmx needs `htmx.config.includeIndicatorStyles = false` (or its
@@ -7935,6 +8244,41 @@ The router example under "Wiring an app" composes the layers; beyond it:
       .directive("img-src", "'self' data: https://cdn.example")
       .static_policy();
   ```
+
+## Upgrading from 0.16
+
+The release brings the time rules ("Time and dates"). Adopting it changes no behaviour
+by itself; the app's findings are fixed afterwards, on the ratchet.
+
+- **Re-vendor** `owt.just` and **vendor** `templates/time-lint` as `scripts/time-lint`
+  (executable or not: `owt.just` runs it with `bash`). `just check` now runs
+  `time-lint`, so run `just time-lint --update` once and commit `.time-lint-baseline`
+  (none when it finds nothing).
+- **Add `templates/clippy.toml`'s `disallowed-methods`** to the app's `clippy.toml`
+  (create it if there is none; keep its own settings). The drift check refuses a
+  missing entry. Mark each site clippy then reports with `#[expect(clippy::disallowed_methods,
+  reason = "time baseline: <what it does>")]` (`just time-lint --update` again counts
+  them), or fix it on the spot: `owt_time::local_date(t, &zone)` for `t.date()`,
+  `owt_time::today(&clock, &zone)` with an injected `Arc<dyn owt_time::Clock>` for
+  `now_utc().date()`. `now_utc()` itself stays where it stamps an instant.
+- **Call `owt_test::time_columns::assert_time_columns(&pool, &[])`** in the migration
+  test, naming a deliberate civil date-time column (`timestamp` beside its zone column)
+  in the allow-list.
+- **Times on pages:** `owt_web::text::minute(t, &zone)` and `date(t, &zone)` show a
+  moment in a named zone, labelled; a consumer app that shows the viewer's own zone uses
+  `time_tag` and serves `js/owt-time.js` from the npm package ("Text in pages").
+- Then fix the findings in the app's own pull requests, lowering the baseline as they
+  go, and delete `.time-lint-baseline` in the last one so every finding fails.
+- **`owt_runtime::jobs::Every` is `Clone`, not `Copy`**: an `Every::daily_at` schedule
+  holds its `Zone`. A schedule used twice (two registrations, or a task that keys on
+  `latest_boundary`) is cloned: `jobs.singleton("x", every.clone(), ..)`, and a task
+  closure captures its own clone.
+- **The jobs read an injectable clock**: `Jobs::with_clock(Arc<dyn owt_time::Clock>)`,
+  `SystemClock` by default. Pass the app state's clock, and in a task call
+  `latest_boundary(SystemTime::from(clock.now()))` rather than `SystemTime::now()`.
+- **Every pooled connection is pinned to `TimeZone=UTC`**, checked at `connect`. A
+  query that relied on a non-UTC server or role `timezone` for `current_date` or
+  `::date` now gets the UTC date; give it the zone explicitly (`owt_time::sql`).
 
 ## Upgrading from 0.16.1
 
@@ -8274,11 +8618,14 @@ Run `just hooks` once per clone or worktree: git then runs `.githooks/pre-push`,
 refuses a push with unformatted code or a commit message CI's commitlint would refuse
 (**Hooks:** above).
 
-`just check` is the gate (fmt, `cargo audit` over every tracked lockfile, clippy over
-every crate and feature and over `owt-change` and `owt-auth` without their defaults,
-`dev-only`, the tests with the README doctests, the template tests, the commitlint
-configuration and the pre-push hook, and `image-check`), and CI runs the same command. `audit` comes second
-because it compiles nothing: an advisory fails the gate in seconds, not after the build.
+`just check` is the gate (fmt, `templates/time-lint` over owt-stack itself against its
+`.time-lint-baseline`, `cargo audit` over every tracked lockfile, clippy over every
+crate and feature and over `owt-change` and `owt-auth` without their defaults,
+`dev-only`, the tests with the README doctests, the template tests (with
+`js/owt-time.js` under node when node is there), the commitlint configuration and the
+pre-push hook, and `image-check`), and CI runs the same command. `time-lint` and
+`audit` come first because they compile nothing: a finding fails the gate in seconds,
+not after the build.
 `just chart` (needs oc, helm, yq and jq) proves `charts/owt-app` against the templates;
 CI's `chart.yml` runs it. The Redis tests run when
 `REDIS_URL` is set, the Postgres ones (`owt-runtime`'s singleton jobs) when
@@ -8328,7 +8675,7 @@ branch 'main' of …`, `Merge remote-tracking branch 'origin/main' into …`, `M
 origin/main`, `Merge main into …`); commitlint's broader defaults (any `Merge … into
 …`, `Revert …`, `fixup!`) are off, so a revert is written `revert: …`. Scopes
 name the crate or area: `web`, `auth`, `runtime`, `bus`, `test`, `ci`, `templates`,
-`accounts`, `audit`, `change`, `crypt`, `storage`, `mail`, `llm`, `tailwind`, `deps`, `release` (release-please and its configuration).
+`accounts`, `audit`, `change`, `crypt`, `storage`, `mail`, `llm`, `time`, `tailwind`, `deps`, `release` (release-please and its configuration).
 
 **Releasing is automatic.** release-please keeps a release pull request open against
 `main`, with the next version and the changelog since the last release. Merging it

@@ -143,6 +143,8 @@ async fn a_fresh_database_gets_every_entry_once() {
         .collect();
     assert_eq!(db.ledger().await, names);
     assert_eq!(tables(&db.pool).await, LIBRARY_TABLES);
+    // Every library column that holds an instant holds its zone.
+    owt_test::time_columns::assert_time_columns(&db.pool, &[]).await;
 
     // Idempotent: nothing to do the second time.
     let again = migrations::run(&db.pool).await.unwrap();

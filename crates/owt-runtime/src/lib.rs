@@ -8,9 +8,11 @@
 //!   runtime and pool gauges, `/metrics` on its own listener.
 //! * [`cache`] (feature `redis`): a Redis read-through cache that can never fail a
 //!   request: misses and errors are both a miss, writes are detached.
-//! * [`db`]: the Postgres pool, and migrations under an advisory lock.
+//! * [`db`]: the Postgres pool, every session pinned to `TimeZone=UTC`, and migrations
+//!   under an advisory lock.
 //! * [`jobs`]: background work on every replica, on one at a time (an advisory lock),
-//!   or on the replica holding a Redis lease (feature `redis`).
+//!   or on the replica holding a Redis lease (feature `redis`), on an injectable
+//!   [`owt_time::Clock`].
 //! * [`queue`]: a durable job queue in Postgres: idempotent enqueue, `SKIP LOCKED`
 //!   claims, retries with backoff, dead jobs, stale-claim recovery, a worker that
 //!   stops gracefully.
