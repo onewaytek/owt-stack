@@ -5044,9 +5044,11 @@ use owt_time::{Calendar, Clock, Deadline, DeadlineStatus, SystemClock, Zone};
 use owt_time::{day_bounds, resolve, today, Resolved};
 use time::macros::{date, datetime};
 
-// A zone is a geographic IANA name or UTC: not `CST`, not `+05:00`.
+// A zone is a geographic IANA name or UTC: not `CST`, not `+05:00`. Legacy names
+// of a place parse to its current name.
 let zone: Zone = "America/Chicago".parse().unwrap();
 assert!("CST".parse::<Zone>().is_err());
+assert_eq!("US/Central".parse::<Zone>().unwrap(), zone);
 
 // The owner's today, from an injected clock (the app state holds an Arc<dyn Clock>).
 let clock = SystemClock;
@@ -5114,8 +5116,12 @@ let _per_owner = format!("SELECT id FROM practices WHERE due_on < {}", sql::toda
 ```
 
 Postgres resolves a typed wall time in a fold to its *second* occurrence and a gap
-like `compatible()`, silently; resolve a time a person enters in Rust with
-`resolve(..).for_entry()` and bind the instant.
+like `compatible()`, silently: `'2027-11-07 01:30'::timestamp AT TIME ZONE
+'America/Chicago'` is 01:30 CST, where `for_entry()` gives 01:30 CDT, an hour earlier.
+Resolve a time a person enters in Rust with `resolve(..).for_entry()` and bind the
+instant. For day bounds use `sql::day_start`/`sql::day_end` (or bind `day_bounds`),
+not a hand-written `d::timestamp AT TIME ZONE z`, which starts a day at the second
+midnight where clocks fall back onto midnight (Atlantic/Azores).
 
 **In tests.** `owt_test::clock::ManualClock` is a `Clock` the test sets and advances;
 clones share one instant, so the test keeps one and the app holds another as its

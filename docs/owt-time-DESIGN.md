@@ -46,9 +46,13 @@ silent or wrong about calendar semantics, which is where the defects are.
    and `UTC` (`Etc/UTC` and `Etc/Universal` normalise to it). Refused: abbreviations
    (`CST` names no rules and is ambiguous), POSIX strings (`CST6CDT`), fixed offsets
    (`+05:00`, `Etc/GMT+5`). Case is normalised to the database's spelling, so a column
-   holds one spelling per zone. Backward links (`US/Central`) are accepted as spelled;
-   jiff exposes no link targets to canonicalise them, and they resolve to the same
-   rules. `Zone::all()` lists every accepted name, for a select box or a CHECK list.
+   holds one spelling per zone. Legacy names of a place parse to its current name
+   (`US/Central` to `America/Chicago`, `Asia/Calcutta` to `Asia/Kolkata`), from a table
+   in `zone.rs` that a test checks against the database (same rules; every `US/`,
+   `Canada/`, `Mexico/`, `Brazil/`, `Chile/` name covered), so equality holds across
+   spellings. jiff exposes no link targets, and links that merge distinct places
+   (`Europe/Amsterdam` to `Europe/Brussels`) keep their spelling. `Zone::all()` lists
+   every name that parses to itself, for a select box or a CHECK list.
 4. **The clock is injected for civil-date logic only.** `Clock::now` is what a rule in
    days reads, so a test can stand at 23:59 local on a due date or on a 23-hour day with
    `owt_test::clock::ManualClock`. Bookkeeping instants (`DEFAULT now()`,
@@ -88,6 +92,11 @@ silent or wrong about calendar semantics, which is where the defects are.
    developer writes (placeholders, columns). Computing today in Rust and binding it is
    preferred; `sql::today` is for set-based statements over owners in several zones. One
    statement uses one or the other, never both, so a statement cannot straddle midnight.
+   `day_start` and `day_end` equal `day_bounds` in every zone, including where clocks
+   fall back onto midnight (Atlantic/Azores): there plain `d::timestamp AT TIME ZONE z`
+   is the second midnight and would give the day's first hour to the day before, so the
+   fragment also reads midnight with the previous day's offset and keeps the earlier
+   occurrence.
 10. **Formatting labels the zone.** `fmt::minute` renders `2027-03-14 3:05 PM CDT`; a
     civil date renders as itself (converting a `date` is a bug); `fmt::rfc3339` is UTC
     with `Z` and microseconds, what `timestamptz` stores, for logs and exports.
