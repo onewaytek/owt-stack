@@ -661,7 +661,7 @@ jobs:
           exit 1
       # For tests that read the built stylesheet: the `css` job runs apart from this one
       # and leaves nothing behind for it, so the job builds its own copy.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: ${{ inputs.css-for-tests && inputs.css-script != '' }}
         with:
           node-version: ${{ inputs.node-version-file == '' && '22' || '' }}
@@ -975,7 +975,7 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ inputs.node-version-file == '' && '22' || '' }}
           node-version-file: ${{ inputs.node-version-file }}
