@@ -1,0 +1,2 @@
+FROM registry.access.redhat.com/hi/rust:1 AS build
+RUN cargo build --release

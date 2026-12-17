@@ -6,7 +6,14 @@
 # toolchain adds arrives everywhere in the same owt-stack release. The Dockerfile's
 # build stage (hi/rust:1, for local images and `builder: docker`) has no rustup: it
 # builds with the image's packaged rustc, whichever release that is.
+#
+# The channel is the rustc of the newest hi/rust:1, the image recorded below. Renovate
+# moves the digest and `scripts/toolchain.sh sync` sets the channel in the same pull
+# request; `just check` fails when the two part. A repository whose update to the newest
+# rustc causes trouble keeps an older channel with a line
+# `# hold: <channel> because <reason> (card <id>)` here.
+# image: registry.access.redhat.com/hi/rust:1@sha256:d1c0b9a0e95d03d5df044994a0a5160004affb1f516d422506efac7fade66304
 [toolchain]
-channel = "1.100.0"
+channel = "1.100.1"
 components = ["clippy", "rustfmt"]
 profile = "minimal"

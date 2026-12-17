@@ -158,7 +158,9 @@ on:
           .cargo/owt-audit.toml byte for byte, the workflow callers but for their
           `# owt:app` lines and pins, the lint table, and the majors of shared
           dependencies (scripts/template-drift.sh at that commit; the README's
-          "Scaffolding"). A repository whose Cargo.lock pins no owt-stack commit (owt-stack
+          "Scaffolding"), and that a Dockerfile building FROM a pinned hi/rust image
+          compiles with the rustc of the channel (scripts/toolchain.sh), unless the app
+          holds the channel. A repository whose Cargo.lock pins no owt-stack commit (owt-stack
           itself) skips it.
         type: boolean
         default: true
@@ -630,6 +632,24 @@ jobs:
             exit 0
           fi
           bash "$stack/scripts/template-drift.sh" "$stack" "$PWD" "$sha"
+      # An app's Dockerfile that builds FROM a digest-pinned hi/rust image compiles with
+      # that image's rustc, which must be the app's channel (or the app holds the
+      # channel). The rustc is read from the image's config in the registry, so nothing
+      # is pulled. Uses the owt-stack checkout the step above fetched.
+      - name: Builder image toolchain
+        if: ${{ inputs.template-drift }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          stack="$RUNNER_TEMP/owt-stack-templates"
+          if [ ! -f "$stack/scripts/toolchain.sh" ] || [ ! -f rust-toolchain.toml ]; then
+            echo "no owt-stack toolchain check at the pinned commit, or no rust-toolchain.toml: nothing to check"
+            exit 0
+          fi
+          files=$(find . \( -path ./.git -o -path ./target -o -path ./node_modules \) -prune -o -type f \( -name 'Dockerfile' -o -name 'Dockerfile.*' -o -name '*.Dockerfile' \) -print)
+          [ -n "$files" ] || { echo "no Dockerfile"; exit 0; }
+          # shellcheck disable=SC2086
+          bash "$stack/scripts/toolchain.sh" dockerfile rust-toolchain.toml $files
       - name: Extra environment
         if: ${{ inputs.extra-env != '' }}
         env:

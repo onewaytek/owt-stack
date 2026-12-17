@@ -6,7 +6,8 @@
 #
 # Refuses, listing every problem:
 # - a vendored file that is missing or differs from its template, byte for byte:
-#   owt.just, .githooks/pre-push, rust-toolchain.toml (whose channel must be owt-stack's),
+#   owt.just, .githooks/pre-push, rust-toolchain.toml (whose channel must be owt-stack's,
+#   unless the app holds an older one with a reason: scripts/toolchain.sh),
 #   .cargo/owt-audit.toml and scripts/time-lint;
 # - a `path = "..."` of templates/clippy.toml's disallowed methods missing from the app's
 #   clippy.toml (or .clippy.toml), which may hold more of its own;
@@ -59,7 +60,6 @@ while read -r template copy; do
 done <<'EOF'
 owt.just owt.just
 githooks/pre-push .githooks/pre-push
-rust-toolchain.toml rust-toolchain.toml
 owt-audit.toml .cargo/owt-audit.toml
 time-lint scripts/time-lint
 EOF
@@ -77,11 +77,44 @@ if [ -f "$t/clippy.toml" ]; then
     done < <(paths "$t/clippy.toml")
 fi
 
+# rust-toolchain.toml: verbatim, and its channel owt-stack's, unless the app holds an
+# older one with `# hold: <channel> because <reason> (card <id>)` (scripts/toolchain.sh):
+# then the file is the template's but for its channel, image and hold lines, and the
+# warning names the reason. A hold without a reason, for another channel than the file's,
+# or on the channel owt-stack already carries, is refused.
 channel() { [ -f "$1" ] || return 0; sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$1" | head -1; }
 want=$(channel "$stack/rust-toolchain.toml")
 got=$(channel "$app/rust-toolchain.toml")
-if [ -n "$want" ] && [ "$got" != "$want" ]; then
-    problem "rust-toolchain.toml's channel is '${got:-none}', owt-stack's is '$want'"
+tc=$app/rust-toolchain.toml
+if [ ! -f "$tc" ]; then
+    problem "rust-toolchain.toml is missing (copy owt-stack's templates/rust-toolchain.toml)"
+else
+    held=
+    if ! held=$(bash "$stack/scripts/toolchain.sh" hold "$tc" 2>&1); then
+        problem "${held#toolchain: }"
+        held=bad
+    fi
+    unheld() { grep -vE '^(channel[[:space:]]*=|#[[:space:]]*(image|hold):)' "$1"; }
+    if [ -z "$held" ]; then
+        if ! diff -q "$t/rust-toolchain.toml" "$tc" >/dev/null; then
+            problem "rust-toolchain.toml differs from owt-stack's templates/rust-toolchain.toml:"
+            diff -u "$t/rust-toolchain.toml" "$tc" | sed -n '3,40p' >&2 || true
+        fi
+        if [ -n "$want" ] && [ "$got" != "$want" ]; then
+            problem "rust-toolchain.toml's channel is '${got:-none}', owt-stack's is '$want'"
+        fi
+    elif [ "$held" != bad ]; then
+        if ! diff -q <(unheld "$t/rust-toolchain.toml") <(unheld "$tc") >/dev/null; then
+            problem "rust-toolchain.toml differs from owt-stack's templates/rust-toolchain.toml beyond its channel, image and hold lines"
+        fi
+        if [ "$got" != "${held%% *}" ]; then
+            problem "rust-toolchain.toml holds ${held%% *} but its channel is '${got:-none}'"
+        elif [ "$got" = "$want" ]; then
+            problem "rust-toolchain.toml holds channel $got, which is owt-stack's: remove the hold line"
+        else
+            echo "::warning::drift: rust-toolchain.toml holds channel $got, owt-stack's is '$want': ${held#* }" >&2
+        fi
+    fi
 fi
 
 # Workflow callers.

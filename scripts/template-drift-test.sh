@@ -84,6 +84,21 @@ fresh; rm "$work/app/.githooks/pre-push"
 expect refuse "a missing pre-push hook"
 fresh; edit "$work/app/rust-toolchain.toml" 's/^channel = .*/channel = "1.0.0"/'
 expect refuse "another toolchain channel"
+fresh; edit "$work/app/rust-toolchain.toml" 's/^channel = .*/channel = "1.0.0"/'
+echo '# hold: 1.0.0 because a lint breaks the build (card 7)' >>"$work/app/rust-toolchain.toml"
+expect pass "a held toolchain channel with a reason"
+grep -q 'warning.*a lint breaks the build' "$work/err" || { echo "FAIL a held channel: no warning naming the reason"; fails=$((fails + 1)); }
+fresh; edit "$work/app/rust-toolchain.toml" 's/^channel = .*/channel = "1.0.0"/'
+echo '# hold: 1.0.0' >>"$work/app/rust-toolchain.toml"
+expect refuse "a hold without a reason"
+fresh; edit "$work/app/rust-toolchain.toml" 's/^channel = .*/channel = "1.0.0"/'
+echo '# hold: 1.2.3 because it breaks (card 7)' >>"$work/app/rust-toolchain.toml"
+expect refuse "a hold for another channel than the file's"
+fresh; edit "$work/app/rust-toolchain.toml" 's/^channel = .*/channel = "1.0.0"/'
+printf '# hold: 1.0.0 because it breaks (card 7)\n# mine\n' >>"$work/app/rust-toolchain.toml"
+expect refuse "a held toolchain file edited beyond its hold"
+fresh; echo '# hold: 1.100.1 because it breaks (card 7)' >>"$work/app/rust-toolchain.toml"
+expect refuse "a hold on the channel the template already carries"
 fresh; rm "$work/app/rust-toolchain.toml"
 expect refuse "a missing rust-toolchain.toml"
 grep -q 'problem(s)' "$work/err" || { echo "FAIL a missing rust-toolchain.toml: the check stopped before its summary"; fails=$((fails + 1)); }

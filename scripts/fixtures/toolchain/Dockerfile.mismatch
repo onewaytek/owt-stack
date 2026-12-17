@@ -1,0 +1,3 @@
+FROM registry.access.redhat.com/hi/rust:1@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd AS build
+RUN cargo build --release
+FROM registry.access.redhat.com/hi/core-runtime:2

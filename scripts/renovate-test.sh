@@ -57,5 +57,18 @@ for f in "${files[@]}"; do
     check "$f:$line $pin is read by a manager" 'grep -qxF "$f:$line" "$covered"'
   done < <(grep -noP '[A-Za-z0-9][^\s"=]*:[^\s@"]+(?=@sha256:[a-f0-9]{64})' "$f" || true)
 done
+
+# The toolchain record: the digest bump and the channel move in one pull request, and
+# only in owt-stack (an app's copy of the file moves with an owt-stack release).
+check "the toolchain manager reads both toolchain files" \
+  'jq -e "[.customManagers[] | select(.managerFilePatterns | any(test(\"rust-toolchain\")))] | length == 1" "$preset" >/dev/null'
+check "a postUpgradeTask syncs the channel for hi/rust, in owt-stack only" \
+  'jq -e "[.packageRules[] | select(.matchPackageNames == [\"registry.access.redhat.com/hi/rust\"] and .matchRepositories == [\"onewaytek/owt-stack\"] and (.postUpgradeTasks.commands | index(\"bash scripts/toolchain.sh sync\")) != null and (.postUpgradeTasks.fileFilters | sort) == [\"rust-toolchain.toml\", \"templates/rust-toolchain.toml\"])] | length == 1" "$preset" >/dev/null'
+check "the postUpgradeTask names a script that exists" '[ -f scripts/toolchain.sh ]'
+check "an app does not take the toolchain record" \
+  'jq -e "[.packageRules[] | select(.enabled == false and .matchRepositories == [\"!onewaytek/owt-stack\"] and (.matchFileNames | index(\"rust-toolchain.toml\")) != null)] | length == 1" "$preset" >/dev/null'
+check "the toolchain image line is under the hi/* schedule and automerge rules" \
+  'jq -e ".schedule != null and ([.packageRules[] | select(.matchUpdateTypes == [\"digest\"] and .automerge == true)] | length == 1) and ([.packageRules[] | select(.groupSlug == \"rh-hardened-images\" and .matchPackageNames == [\"registry.access.redhat.com/hi/**\"])] | length == 1)" "$preset" >/dev/null'
+
 [ "$fails" = 0 ] || { echo "$fails check(s) failed"; exit 1; }
 echo "renovate: all checks passed"
