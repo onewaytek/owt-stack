@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.17.3](https://github.com/onewaytek/owt-stack/compare/v0.17.2...v0.17.3) (2026-12-17)
+
+
+### Features
+
+* **ci:** the newest hi/rust rustc is the toolchain channel ([#442](https://github.com/onewaytek/owt-stack/issues/442)) ([ecee491](https://github.com/onewaytek/owt-stack/commit/ecee4912525c728a59deedeaf6d2a1599e3d2dbc))
+
+
+### Bug Fixes
+
+* **deps:** bump lettre, serde_json, p521, ecdsa and serde past advisories ([#443](https://github.com/onewaytek/owt-stack/issues/443)) ([039b0f3](https://github.com/onewaytek/owt-stack/commit/039b0f3c60490e537228eaa9108561b322bf5913))
+
 ## [0.17.2](https://github.com/onewaytek/owt-stack/compare/v0.17.1...v0.17.2) (2026-12-06)
 
 
