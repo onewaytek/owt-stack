@@ -847,7 +847,9 @@ mod tests {
         // redis builds `rustls::ClientConfig::builder()`, which panics unless a
         // provider is installed or exactly one backend is compiled in. Built alone,
         // this crate compiles in none; an app may compile in two.
+        // rustls 0.23.49 deprecated `builder()`, but it is the call redis makes.
         ensure_crypto_provider();
+        #[allow(deprecated)]
         let _ = rustls::ClientConfig::builder();
     }
 }
