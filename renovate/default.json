@@ -1,0 +1,180 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "The dependency updates of owt-stack and its apps, run by the self-hosted Renovate (.github/workflows/renovate.yml): crates, npm packages, action and reusable-workflow pins, the owt-stack release pins, and the base images (base-images.json). Updates are fix(deps) pull requests to main, which release.yml and release-please turn into patch releases; action pins are one ci(deps) pull request a month. Minor and patch crate and npm updates come grouped per ecosystem, majors one by one, after a minimum release age, twice a week. Patch and minor updates (and digest-only bumps) automerge once their checks are green; majors, tag changes of a container image and an owt-stack release open a pull request and wait for review.",
+  "extends": [
+    "./base-images"
+  ],
+  "enabledManagers": [
+    "cargo",
+    "npm",
+    "github-actions",
+    "dockerfile",
+    "custom.regex"
+  ],
+  "baseBranchPatterns": [
+    "main"
+  ],
+  "timezone": "UTC",
+  "schedule": [
+    "* 0-6 * * 1,4"
+  ],
+  "prConcurrentLimit": 6,
+  "prHourlyLimit": 0,
+  "branchConcurrentLimit": 10,
+  "rebaseWhen": "conflicted",
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": [
+      "* 0-6 * * 1"
+    ],
+    "commitMessageAction": "refresh",
+    "commitMessageTopic": "lock files"
+  },
+  "packageRules": [
+    {
+      "description": "Third-party crates and npm packages wait three days, so a yanked or compromised release is caught upstream first.",
+      "matchDatasources": [
+        "crate",
+        "npm"
+      ],
+      "minimumReleaseAge": "3 days"
+    },
+    {
+      "description": "Third-party actions wait three days as well.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDatasources": [
+        "github-tags",
+        "github-releases",
+        "github-digest"
+      ],
+      "minimumReleaseAge": "3 days"
+    },
+    {
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "groupName": "Rust crates (minor and patch)",
+      "groupSlug": "cargo-minor-patch",
+      "automerge": true,
+      "automergeType": "pr",
+      "platformAutomerge": false
+    },
+    {
+      "matchManagers": [
+        "npm"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "groupName": "npm packages (minor and patch)",
+      "groupSlug": "npm-minor-patch",
+      "automerge": true,
+      "automergeType": "pr",
+      "platformAutomerge": false
+    },
+    {
+      "description": "Action pins change CI, not what an app ships: one ci(deps) pull request a month (the first Monday), which releases nothing and builds no image. Minor, patch and digest updates automerge (the rule below); a major is a pull request of its own, and a job's container image tag change waits here for review. The digest keeps its `# vX.Y.Z` comment, which Renovate rewrites with it, and the `# owt:app` markers an app keeps on its own lines stay as they are. The owt-stack rule at the end takes the reusable workflows out of this group.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "semanticCommitType": "ci",
+      "groupName": "GitHub Actions",
+      "groupSlug": "actions",
+      "separateMajorMinor": false,
+      "automerge": false,
+      "schedule": [
+        "* 0-6 1-7 * 1"
+      ]
+    },
+    {
+      "description": "A job's container image in a workflow (`container:` or `image:` pinned by digest): a digest-only bump (same tag, new digest) automerges after its checks once the digest is 24 hours old, like a base image, on the twice-weekly schedule. A tag change still waits in the monthly actions group for review.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchUpdateTypes": [
+        "digest"
+      ],
+      "groupName": "CI container images (digest)",
+      "groupSlug": "ci-images-digest",
+      "minimumReleaseAge": "24 hours",
+      "automerge": true,
+      "automergeType": "pr",
+      "platformAutomerge": false,
+      "schedule": [
+        "* 0-6 * * 1,4"
+      ]
+    },
+    {
+      "description": "Minor, patch and digest updates of action pins and reusable workflows automerge once the checks are green (the monthly group). A job's container image keeps the rule below; an owt-stack release keeps the last.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDatasources": [
+        "github-tags",
+        "github-releases",
+        "github-digest"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest",
+        "pin",
+        "pinDigest"
+      ],
+      "automerge": true,
+      "automergeType": "pr",
+      "platformAutomerge": false
+    },
+    {
+      "description": "A major action update is a pull request of its own and waits for review.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "groupName": "GitHub Actions (major)",
+      "groupSlug": "actions-major",
+      "automerge": false
+    },
+    {
+      "description": "A major crate or npm update opens its own pull request and never automerges.",
+      "matchManagers": [
+        "cargo",
+        "npm"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "An owt-stack release: every crate pinned by git tag in Cargo.toml, the stylesheet's github:onewaytek/owt-stack#vX.Y.Z in package.json and the reusable workflows pinned by commit move together in one pull request, whatever the update type, as fix(deps) (the workflows ship with the release the app adopts). Twice a week like the crates, not monthly like the other action pins. No minimum age: owt-stack's own releases are adopted as they come.",
+      "matchDatasources": [
+        "github-tags"
+      ],
+      "matchPackageNames": [
+        "onewaytek/owt-stack"
+      ],
+      "groupName": "owt-stack",
+      "groupSlug": "owt-stack",
+      "separateMajorMinor": false,
+      "semanticCommitType": "fix",
+      "minimumReleaseAge": null,
+      "automerge": false,
+      "schedule": [
+        "* 0-6 * * 1,4"
+      ]
+    }
+  ]
+}

@@ -135,8 +135,8 @@ toolchain:
     bash scripts/toolchain.sh check .
 
 # The commitlint rules conventional-commits.yml writes for an app without its own are
-# commitlint.config.mjs, byte for byte; the Renovate preset reads every digest pin it
-# should (scripts/renovate-test.sh); the pre-push hook is the same file in the app
+# commitlint.config.mjs, byte for byte; the Renovate presets read every digest pin they
+# should and keep the rules the README states (scripts/renovate-test.sh); the pre-push hook is the same file in the app
 # template, passes and refuses what commitlint does (scripts/pre-push-test.sh), uses no
 # syntax newer than bash 3.2 (macOS's /bin/bash), and has commitlint.config.mjs's header
 # limit; scripts/template-drift.sh and templates/time-lint keep to bash 3.2 too. The app
@@ -154,6 +154,16 @@ ci-config:
     bash scripts/pre-push-test.sh
     ! grep -nE ',,}|\^\^}|declare -[aAlu]*A|mapfile|readarray|\$\{[A-Za-z_]+@|\|&|&>>|coproc|;;&|;&$' .githooks/pre-push scripts/pre-push-test.sh scripts/template-drift.sh templates/time-lint scripts/time-lint-test.sh
     grep -q "^header_max=$(sed -n 's/.*"header-max-length": \[2, "always", \([0-9]*\)\].*/\1/p' commitlint.config.mjs)$" .githooks/pre-push
+
+# The Renovate configurations against Renovate's own validator, at the version
+# renovate.yml runs (needs node and the network; not in `check`, whose CI container has
+# neither). Run it after changing a preset.
+renovate-validate:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    v=$(grep -oP 'renovatebot/renovate:\K[0-9.]+(?=@)' .github/workflows/renovate.yml)
+    npx --yes --package "renovate@$v" -- renovate-config-validator --strict \
+        renovate/base-images.json renovate/default.json renovate.json templates/renovate.json
 
 # image-check.yml's `build` and `scan` jobs are image.yml's: `build` but for the
 # release's version and tag checkout, `scan` but for its checkout's ref and comments.
