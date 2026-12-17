@@ -12,7 +12,7 @@ anyhow.workspace = true
 futures.workspace = true
 hex = "0.4"
 hmac.workspace = true
-lettre = { version = "0.11.23", default-features = false, features = ["builder", "smtp-transport", "hostname", "tokio1-rustls", "webpki-roots", "aws-lc-rs"] }
+lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "hostname", "tokio1-rustls", "webpki-roots", "aws-lc-rs"] }
 owt-runtime = { workspace = true, default-features = false }
 reqwest.workspace = true
 serde_json.workspace = true
