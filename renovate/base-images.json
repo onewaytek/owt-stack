@@ -26,9 +26,34 @@
         "\\s(?:image|value):\\s*(?<depName>[^:@\\s]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
       ],
       "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "# image: name:tag@sha256:digest in owt-stack's rust-toolchain.toml and its template: the hi/rust image whose rustc is the toolchain channel (a rule below limits it to owt-stack; an app's copy moves with an owt-stack release)",
+      "managerFilePatterns": ["/^rust-toolchain\\.toml$/", "/^templates/rust-toolchain\\.toml$/"],
+      "matchStrings": [
+        "#\\s*image:\\s*(?<depName>[^:@\\s]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
     }
   ],
   "packageRules": [
+    {
+      "description": "The toolchain record is owt-stack's alone: an app's rust-toolchain.toml is a copy of the template and moves with an owt-stack release.",
+      "matchRepositories": ["!onewaytek/owt-stack"],
+      "matchFileNames": ["rust-toolchain.toml", "templates/rust-toolchain.toml"],
+      "enabled": false
+    },
+    {
+      "description": "A digest bump of hi/rust sets the channel of both toolchain files to the image's rustc in the same pull request (scripts/toolchain.sh sync reads it from the registry: curl and sed, no container). The host's allowedCommands lists the command.",
+      "matchRepositories": ["onewaytek/owt-stack"],
+      "matchPackageNames": ["registry.access.redhat.com/hi/rust"],
+      "postUpgradeTasks": {
+        "commands": ["bash scripts/toolchain.sh sync"],
+        "fileFilters": ["rust-toolchain.toml", "templates/rust-toolchain.toml"],
+        "executionMode": "branch"
+      }
+    },
     {
       "description": "Builders and runtime move together, so the binary's glibc matches the base's.",
       "matchDatasources": ["docker"],

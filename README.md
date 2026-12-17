@@ -35,7 +35,8 @@ Outside the crates:
 | `.github/workflows/deploy-pin.yml` | reusable: pin a released image's digest in the deployments repository through a pull request, which merges itself for rc environments and waits for the owner for production ("Deploying with GitOps") |
 | `.github/workflows/actions-cleanup.yml` | reusable: delete the `image-layer` artifacts of an app's completed image runs, so they stop counting against the Actions storage ("Actions storage") |
 | `.github/workflows/ghcr-prune.yml` | reusable, a dry run unless told to delete: remove the app's untagged ghcr versions and all but its newest rc versions, never a release, a floating tag or a digest the deployments repository pins ("Actions storage") |
-| `renovate/base-images.json` | a Renovate preset: the base images pinned by digest in the Dockerfile and the `base-image` input, grouped, digest-only bumps automerged after 24 hours |
+| `renovate/base-images.json` | a Renovate preset: the base images pinned by digest in the Dockerfile and the `base-image` input, grouped, digest-only bumps automerged after 24 hours; in owt-stack, the `hi/rust` digest of `rust-toolchain.toml`, whose bump also sets the channel ("Toolchain") |
+| `scripts/toolchain.sh` | the toolchain standard: the rustc of the recorded `hi/rust` image, `sync` (the Renovate postUpgradeTask), `check`, the hold line and an app Dockerfile's builder ("Toolchain") |
 | `scripts/bao-set.sh` | `env.sh` for OpenBao: writes an app environment's secrets from an `env.env` where `charts/owt-app`'s ExternalSecrets read them |
 | `templates/owt.just`, `templates/justfile`, `templates/compose.yaml` | the commands every app answers to (`just check`, `just audit`, `just db`, `just dev-db`, `just dev`, `just hooks`, `just drift`), vendored verbatim as `owt.just` and imported by the app's own `justfile`, and Postgres and Redis for them ("Scaffolding") |
 | `templates/githooks/pre-push` | an app's `.githooks/pre-push`: `cargo fmt --check`, CI's commit-message rules and the app's own `.githooks/pre-push.d/*` before every push |
@@ -6115,7 +6116,7 @@ release the app pins, verbatim, and checked: `rust-ci.yml`'s `template-drift` st
 |---|---|---|
 | `owt.just` | `owt.just` | byte for byte |
 | `githooks/pre-push` | `.githooks/pre-push` | byte for byte |
-| `rust-toolchain.toml` | `rust-toolchain.toml` | byte for byte (owt-stack's channel) |
+| `rust-toolchain.toml` | `rust-toolchain.toml` | byte for byte (owt-stack's channel), or but for its `channel`, `# image:` and `# hold:` lines under a hold ("Toolchain") |
 | `owt-audit.toml` | `.cargo/owt-audit.toml` | byte for byte |
 | `time-lint` | `scripts/time-lint` | byte for byte |
 | `clippy.toml` | `clippy.toml` (or `.clippy.toml`) | every `path` of its `disallowed-methods` present; the app keeps its own settings and entries beside them |
@@ -6130,6 +6131,48 @@ outside `target/`) at another major than owt-stack's `[workspace.dependencies]`
 (`0.x` counts the minor; a renamed dependency, `package = "..."`, counts as the
 package it names), so `sha2`, `hmac`, `base64`, `rand` and the rest stay one
 version per lockfile.
+
+**Toolchain.** The Rust toolchain every repository builds with is the rustc shipped in
+the newest `registry.access.redhat.com/hi/rust:1`. owt-stack records that image as
+`name:tag@sha256` in a `# image:` line of `rust-toolchain.toml` (and its copy,
+`templates/rust-toolchain.toml`), and `channel` is the image's `rustc` version. The
+Renovate preset moves the digest under the schedule and automerge rules of the other
+`hi/*` images, and a self-hosted Renovate's postUpgradeTask, `scripts/toolchain.sh sync`,
+sets `channel` in both files in the same pull request. (A workflow on the Renovate branch
+would push with a token whose commits start no checks; the task commits as Renovate, so
+the pull request is checked.) The host lists `bash scripts/toolchain.sh sync` in its
+`allowedCommands`. The script reads the rustc from the image's config in the registry
+(`RUST_VERSION`), so it needs `curl` and no container runtime. `just check` runs
+`scripts/toolchain.sh check`, which fails when the channel differs from the recorded
+image's rustc, naming both versions and the fix. The preset's toolchain rule applies to
+owt-stack alone: an app's `rust-toolchain.toml` is a copy that changes with an owt-stack
+release.
+
+An app does nothing for a new channel beyond the usual bump of the owt-stack pin and the
+re-vendoring of the template ("Scaffolding"): the template carries the channel, and the
+drift check holds the app to the channel of the release it pins.
+
+A repository whose update to the newest rustc causes trouble keeps an older channel and
+records why, with one line in its `rust-toolchain.toml`:
+
+```toml
+# hold: 1.100.0 because a new lint fails the build (card 123)
+channel = "1.100.0"
+```
+
+The line is `# hold: <channel> because <reason> (card <id>)`, and its channel is the file's.
+A hold without a reason or a card, a hold for another channel than the file's, and a
+hold on the channel the release already carries fail the drift check. A held file
+otherwise equals the template but for its `channel`, `# image:` and `# hold:` lines, and
+the check prints a warning naming the reason on every run. The hold comes off when the
+app adopts the channel.
+
+An app whose Dockerfile builds `FROM registry.access.redhat.com/hi/rust:1@sha256:…`
+compiles with that image's rustc. `rust-ci.yml`'s `Builder image toolchain` step (it runs
+with `template-drift`) reads the rustc from the image's config, without pulling it, and
+fails unless it equals the app's channel or the channel is held. The message says to adopt
+the owt-stack release that carries the channel. `image.yml`'s default builder
+(`rust:1-trixie`) is unchanged.
 
 The app's `justfile` imports the shared recipes and holds only its own. A variable or
 recipe it defines replaces `owt.just`'s (`set allow-duplicate-variables` and

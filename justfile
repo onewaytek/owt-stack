@@ -11,7 +11,7 @@ default:
 # when REDIS_URL is set.
 #
 # Everything that must pass before a commit.
-check: fmt time-lint audit lint features dev-only test templates ci-config image-check
+check: fmt time-lint audit lint features dev-only test templates toolchain ci-config image-check
 
 # Use .githooks/ (pre-push: `cargo fmt --check` and the commit-message lint CI runs).
 hooks:
@@ -111,6 +111,7 @@ templates:
     for t in templates/openshift/apply-test.sh templates/openshift/env-test.sh \
         scripts/bao-set-test.sh scripts/deploy-pin-test.sh scripts/housekeeping-test.sh \
         scripts/owt-audit-test.sh scripts/rust-ci-test.sh scripts/template-drift-test.sh \
+        scripts/toolchain-test.sh \
         scripts/time-lint-test.sh; do
         echo "bash $t"
         bare bash "$t"
@@ -126,6 +127,12 @@ templates:
 # `check`: chart.yml runs it on GitHub-hosted runners with the tools pinned.
 chart *cases:
     bash charts/owt-app/tests/render-equivalence.sh {{ cases }}
+
+# The channel in rust-toolchain.toml (and its template copy) is the rustc of the hi/rust
+# image the file records, or held with a reason (scripts/toolchain.sh). Reads the image's
+# config from the registry: needs the network and curl.
+toolchain:
+    bash scripts/toolchain.sh check .
 
 # The commitlint rules conventional-commits.yml writes for an app without its own are
 # commitlint.config.mjs, byte for byte; the Renovate preset reads every digest pin it
