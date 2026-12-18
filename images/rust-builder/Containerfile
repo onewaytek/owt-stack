@@ -16,10 +16,10 @@
 FROM registry.access.redhat.com/hi/nodejs:22@sha256:d995b21cb8a6a0b900aaf4f3981504077eed19d326836ba8e57e621105d82350 AS node
 
 # The version the workflows pin (image.yml, image-check.yml, rust-ci.yml).
-FROM registry.access.redhat.com/hi/rust:1@sha256:d1c0b9a0e95d03d5df044994a0a5160004affb1f516d422506efac7fade66304 AS cargo-tools
+FROM registry.access.redhat.com/hi/rust:1@sha256:be7060e2f8829b27498ef61ae43cb910e3f346a2e4a8f650ac30d44e6a5e90ec AS cargo-tools
 RUN cargo install --locked --root /out sccache@0.18.0
 
-FROM registry.access.redhat.com/hi/rust:1@sha256:d1c0b9a0e95d03d5df044994a0a5160004affb1f516d422506efac7fade66304
+FROM registry.access.redhat.com/hi/rust:1@sha256:be7060e2f8829b27498ef61ae43cb910e3f346a2e4a8f650ac30d44e6a5e90ec
 
 # node stays at /usr/bin/node, because npm's shebang names it; the libraries are the ones
 # `ldd /usr/bin/node` reports for this hi/nodejs digest, and the smoke test below fails the
@@ -36,5 +36,6 @@ RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 # the jobs call is gone. `command -v`, because the image has no `which`.
 RUN ! ldd /usr/bin/node /usr/local/bin/sccache | grep 'not found' \
  && node --version && npm --version && sccache --version \
+ && echo "npm bundles tar $(node -p "require('/usr/local/lib/node_modules/npm/node_modules/tar/package.json').version")" \
  && rustc --version && cargo --version \
  && for t in git cp find install ln stat sha256sum; do command -v "$t" || exit 1; done

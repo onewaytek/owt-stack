@@ -1,0 +1,20 @@
+# Grype configuration for owt-rust-builder (read by rust-builder.yml).
+#
+# npm 12.2.3 bundles tar, glob and minimatch under its own node_modules and pins tar
+# ^7.5.22; the fixes for the tar advisories exist only in tar 8, so no npm release can
+# clear them. This image builds apps and never ships in one. The rules ignore only these
+# three packages, only under npm's own bundle, and no severity: the same package anywhere
+# else, and every other finding, still fails the gate.
+#
+# Remove the rules when npm accepts tar 8. The smoke test in the Containerfile prints the
+# bundled tar version, and Renovate's hi/nodejs bump is what brings a newer npm.
+ignore:
+  - package:
+      name: tar
+      location: /usr/local/lib/node_modules/npm/node_modules/**
+  - package:
+      name: glob
+      location: /usr/local/lib/node_modules/npm/node_modules/**
+  - package:
+      name: minimatch
+      location: /usr/local/lib/node_modules/npm/node_modules/**

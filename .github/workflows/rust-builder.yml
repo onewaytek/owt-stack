@@ -105,8 +105,10 @@ jobs:
 
       # As in image.yml: an explicit grype configuration, a database no more than 48
       # hours old, no Actions cache. Fails on a fixable high or critical vulnerability.
+      # The configuration ignores npm's bundled tar, glob and minimatch, and only those
+      # (images/rust-builder/grype.yaml says why).
       - name: Scan configuration
-        run: echo '{}' > "$RUNNER_TEMP/grype.yaml"
+        run: cp images/rust-builder/grype.yaml "$RUNNER_TEMP/grype.yaml"
       - uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         env:
           GRYPE_DB_VALIDATE_AGE: "true"

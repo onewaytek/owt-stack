@@ -7231,7 +7231,9 @@ Every `FROM` is pinned by digest; Renovate moves the `hi/*` digests with the oth
 images. `rust-builder.yml` builds it on a pull request touching the image (build, smoke
 test and grype, no push), and on a push to main, weekly and on dispatch publishes
 `ghcr.io/onewaytek/owt-rust-builder` with the tags `1` and `1.<run>`, after grype passes
-(a fixable high or critical vulnerability fails it), signed with cosign. The
+(a fixable high or critical vulnerability fails it; `images/rust-builder/grype.yaml` ignores
+only the tar, glob and minimatch that npm bundles under its own `node_modules`, until npm
+accepts tar 8, and the image never ships in an app), signed with cosign. The
 Containerfile's last `RUN` is the smoke test: it fails the build unless node and sccache
 resolve their libraries, node, npm, sccache, rustc and cargo answer `--version`, and git,
 cp, find, install, ln, stat and sha256sum are there. A job that needs tar, curl or awk
