@@ -103,6 +103,10 @@ permissions:
   contents: read
 
 jobs:
+  # Every job sets timeout-minutes: a hung job holds a runner of a small self-hosted pool,
+  # and every other repository's CI queues behind it, for GitHub's default of 360 minutes.
+  # Setup steps (toolchain, node, tool installs, caches) set 10 so a stalled download fails
+  # in minutes. About three times the longest successful run, at least 10.
   release:
     # One release at a time per branch: two runs computing the next version from the
     # same tags would both cut it. A queued run is replaced by a newer one, which
@@ -119,6 +123,7 @@ jobs:
       && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'
       || (github.event_name == 'schedule' && github.ref_name == 'main')) }}
     runs-on: ${{ fromJSON(vars.RUNS_ON || '"arc-openshift-k8s"') }}
+    timeout-minutes: 10
     permissions:
       contents: write
       issues: write
@@ -136,6 +141,7 @@ jobs:
           # token; it should not find another in .git/config.
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        timeout-minutes: 10
         with:
           node-version: 22
           # Its cache would be keyed by and restored for the checkout's files
@@ -143,8 +149,10 @@ jobs:
           # what an rc job wrote there would be installed below.
           package-manager-cache: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        timeout-minutes: 10
         if: ${{ inputs.uv }}
       - name: Install semantic-release
+        timeout-minutes: 10
         # Outside the checkout, so the app's package.json, lockfile and .npmrc (which
         # could name another registry) are neither consulted nor touched. No lifecycle
         # scripts: the packages below need none, and this job's token can write to the
