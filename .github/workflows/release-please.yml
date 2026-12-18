@@ -22,12 +22,37 @@ concurrency:
 
 jobs:
   release-please:
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
     # This repository is public, so its minutes are free: GitHub-hosted.
     runs-on: ubuntu-latest
     permissions:
       contents: write
       pull-requests: write
     steps:
-      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+      - id: release
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+
+  # One card per app on its board, once a release is published: "adopt owt-stack
+  # <tag>". It runs in this push to main (board-file-cards.yml refuses any other ref),
+  # and only where the BOARD_APPS repository variable holds the apps, a JSON array of
+  # {"name": "myapp", "stage_id": 12}, so no app is named in this repository. BOARD_URL,
+  # BOARD_CA and BOARD_AUDIENCE are variables too; see README "Filing cards on a board".
+  adopt:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true' && vars.BOARD_APPS != '' && vars.BOARD_AUDIENCE != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJSON(vars.BOARD_APPS) }}
+    permissions:
+      id-token: write
+    uses: ./.github/workflows/board-file-cards.yml
+    with:
+      audience: ${{ vars.BOARD_AUDIENCE }}
+      stage_id: ${{ matrix.app.stage_id }}
+      dedupe_key: ${{ format('adopt owt-stack {0} for {1}', needs.release-please.outputs.tag_name, matrix.app.name) }}
+      cards: ${{ format('[{{"title": {0}, "description": {1}}}]', toJSON(format('adopt owt-stack {0} for {1}', needs.release-please.outputs.tag_name, matrix.app.name)), toJSON(format('owt-stack {0} is released: read its upgrade notes at the release page and adopt it.', needs.release-please.outputs.tag_name))) }}

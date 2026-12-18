@@ -8034,6 +8034,68 @@ Renovate's `owt-stack` pull request moves this dependency with the crates; check
 its `resolved` commit there the same way, and run this command on that branch if the
 lock kept the old one.
 
+### Filing cards on a board
+
+`board-file-cards.yml` is a reusable workflow that files cards on a kanban board over
+the board's MCP endpoint, for the events that should become work: a release every app
+must adopt, a red run on main, a Renovate major. It runs on the ARC scale set (the
+`RUNS_ON` variable overrides it, as for `rust-ci.yml`) because the board's endpoint is on a
+private network.
+
+```yaml
+jobs:
+  file:
+    permissions: {id-token: write}
+    uses: onewaytek/owt-stack/.github/workflows/board-file-cards.yml@<commit>  # vX.Y.Z
+    with:
+      audience: myboard
+      stage_id: 12
+      cards: '[{"title": "adopt myapp v1.2.3", "description": "…", "fields": {"version": "v1.2.3"}}]'
+      dedupe_key: adopt myapp v1.2.3
+```
+
+| Input | |
+|---|---|
+| `audience` | Required, no default: the OIDC audience the board expects. The caller names it. |
+| `stage_id` | Required: the stage every card is created in. |
+| `cards` | Required: a JSON array of `{"title", "description", "fields"}` (the title is required; `fields` maps names to strings). |
+| `depends_on` | A card id each new card then waits on (`add_dependency`). Empty for none. |
+| `dedupe_key` | Skips the call when a card that is not archived has this text in its title, ignoring case (`find_cards`; a finished card counts). Empty to always create. Make it specific to the board: the search covers every board. |
+
+The board is read from the caller's repository variables: `BOARD_URL` (its origin, such
+as `https://board.example`; the workflow calls `<origin>/mcp`) and `BOARD_CA` (the PEM of
+the CA that signed it, when it is not a public one). The job requests an OIDC token for
+`audience` and presents it as the Bearer credential. The board knows the caller by the
+token's subject, `repo:<owner>/<repo>:ref:refs/heads/main`, so the step **refuses to run
+from any other ref**: call it from a job on the push to main (a push, a schedule or a
+`workflow_run`), never from a pull request, a tag or a `release: published` event. The
+calling job needs `id-token: write`. The workflow sets no environment. It prints card ids
+and counts only: never the token, a title, a body or the board's reply, since this
+repository's logs are public.
+
+**What a person does once:**
+
+1. Have the board trust GitHub's OIDC issuer (`https://token.actions.githubusercontent.com`)
+   for `audience` and the subject prefix `repo:<owner>/`.
+2. Set `BOARD_URL` and `BOARD_CA` as variables in each calling repository.
+3. After the first run enrols it, approve the repository's agent (named for the repository
+   and `refs/heads/main`) on the board's Agents page with `create_cards`, `find_cards`,
+   `add_note`, and `add_dependency` when `depends_on` is used.
+
+**This repository's own release** files one "adopt owt-stack <tag> for <app>" card per app
+after a release is published (`release-please.yml`'s `adopt` job), when the variables
+`BOARD_APPS` and `BOARD_AUDIENCE` are set (with `BOARD_URL`): no app is named in the
+repository. `BOARD_APPS` is a JSON array with one object per app, its board's stage for
+new cards:
+
+```json
+[{"name": "myapp", "stage_id": 12}, {"name": "otherapp", "stage_id": 31}]
+```
+
+`scripts/board-file-cards-test.sh` (in `just templates`) proves the step against a
+stand-in MCP endpoint: the requests, the dedupe skip, the refusal outside `main`, and that
+nothing secret is printed.
+
 ## Deploying with GitOps
 
 `charts/owt-app` is the app's deploy as a Helm chart, for Argo CD to render and sync
