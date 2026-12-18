@@ -1,0 +1,40 @@
+# syntax=docker/dockerfile:1.7
+#
+# owt-rust-builder: the job container of the build jobs in image.yml, image-check.yml and
+# rust-ci.yml. Red Hat's hardened Rust image (hi/rust:1, the image whose rustc is
+# rust-toolchain.toml's channel), plus what a build job runs beside cargo: node and npm
+# (the static assets) and sccache (the compile cache).
+#
+# hi/rust has no package manager, no tar, curl, gzip or awk, and no hi/* image ships them,
+# so none is added: the jobs that need them are moved off the container. It runs as root,
+# as hi/rust does, because GitHub job containers need it.
+#
+# Every FROM is pinned by digest (the tag kept for reading), and Renovate moves the hi/*
+# digests with the other base images. The nodejs major follows the `node-version` default
+# of the workflows (22).
+
+FROM registry.access.redhat.com/hi/nodejs:22@sha256:d995b21cb8a6a0b900aaf4f3981504077eed19d326836ba8e57e621105d82350 AS node
+
+# The version the workflows pin (image.yml, image-check.yml, rust-ci.yml).
+FROM registry.access.redhat.com/hi/rust:1@sha256:d1c0b9a0e95d03d5df044994a0a5160004affb1f516d422506efac7fade66304 AS cargo-tools
+RUN cargo install --locked --root /out sccache@0.18.0
+
+FROM registry.access.redhat.com/hi/rust:1@sha256:d1c0b9a0e95d03d5df044994a0a5160004affb1f516d422506efac7fade66304
+
+# node stays at /usr/bin/node, because npm's shebang names it; the libraries are the ones
+# `ldd /usr/bin/node` reports for this hi/nodejs digest, and the smoke test below fails the
+# build when a newer one needs another.
+COPY --from=node /usr/bin/node /usr/bin/node
+COPY --from=node /usr/lib64/libnode.so.127 /usr/lib64/libuv.so.1 /usr/lib64/libuv.so.1.0.0 /usr/lib64/
+COPY --from=node /usr/lib64/libv8.so.12.4 /usr/lib64/libv8_libbase.so.12.4 /usr/lib64/libv8_libplatform.so.12.4 /usr/lib64/
+COPY --from=node /usr/lib/node_modules/npm /usr/local/lib/node_modules/npm
+COPY --from=cargo-tools /out/bin/sccache /usr/local/bin/sccache
+RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+
+# The smoke test: fails the build, not a job, if a copied tool misses a library or a tool
+# the jobs call is gone. `command -v`, because the image has no `which`.
+RUN ! ldd /usr/bin/node /usr/local/bin/sccache | grep 'not found' \
+ && node --version && npm --version && sccache --version \
+ && rustc --version && cargo --version \
+ && for t in git cp find install ln stat sha256sum; do command -v "$t" || exit 1; done
