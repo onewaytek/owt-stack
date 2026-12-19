@@ -10,7 +10,6 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 futures.workspace = true
-hex = "0.4"
 hmac.workspace = true
 lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "hostname", "tokio1-rustls", "webpki-roots", "aws-lc-rs"] }
 owt-runtime = { workspace = true, default-features = false }

@@ -3304,7 +3304,6 @@ dependencies = [
  "anyhow",
  "axum",
  "futures",
- "hex",
  "hmac 0.13.0",
  "lettre",
  "owt-runtime",
