@@ -424,7 +424,8 @@ jobs:
           echo "$stats" | grep -E 'Cache (hits|misses|errors)|Compile requests executed' || true
       # What the layer is made of, without tar: the binary and the listed files, as plain
       # files and directories. upload-artifact keeps neither modes nor empty directories,
-      # so the manifest (mode, type and path, NUL-separated) carries them. The scan job
+      # so the manifest (mode, type and path, NUL-separated; the file .image-input-manifest in it)
+      # carries them. The scan job
       # packs the layer from this, on the runner, which has GNU tar.
       - name: Stage the layer input
         working-directory: ${{ inputs.workdir }}
@@ -439,7 +440,7 @@ jobs:
           # The profile's directory: `dev` builds into debug, the others into their name.
           case "$PROFILE" in dev) dir=debug ;; *) dir="$PROFILE" ;; esac
           in="$RUNNER_TEMP/image-input"
-          rm -rf "$in" "$in.manifest"
+          rm -rf "$in"
           mkdir -p "$in"
           paths=("target/$dir/$BIN")
           for f in $FILES; do paths+=("${f%/}"); done
@@ -459,14 +460,14 @@ jobs:
           while IFS= read -r -d '' p; do
             if [ -d "$p" ]; then chmod --reference="$p" "$in/$p"; fi
           done < <(find "${paths[@]}" "${skip[@]}" -print0)
-          (cd "$in" && find . -mindepth 1 -printf '%m %y %P\0') > "$in.manifest"
+          [ ! -e "$in/.image-input-manifest" ] || { echo "::error::files: .image-input-manifest is reserved"; exit 1; }
+          (cd "$in" && find . -mindepth 1 -printf '%m %y %P\0') > "$RUNNER_TEMP/image-input.manifest"
+          mv "$RUNNER_TEMP/image-input.manifest" "$in/.image-input-manifest"
           echo "layer input: $(find "$in" -type f | wc -l) files, $(find "$in" -type d | wc -l) directories"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-input
-          path: |
-            ${{ runner.temp }}/image-input
-            ${{ runner.temp }}/image-input.manifest
+          path: ${{ runner.temp }}/image-input/
           include-hidden-files: true
           retention-days: 1
           if-no-files-found: error
@@ -505,8 +506,10 @@ jobs:
           in="$RUNNER_TEMP/image-input"
           rm -rf "$in"
           mkdir -p "$in"
-          [ -d "$src/image-input" ] || { echo "::error::the image-input artifact has no image-input directory"; exit 1; }
-          cp -a "$src/image-input/." "$in/"
+          manifest="$RUNNER_TEMP/image-input.manifest"
+          [ -f "$src/.image-input-manifest" ] || { echo "::error::the image-input artifact has no manifest"; exit 1; }
+          cp -a "$src/." "$in/"
+          mv "$in/.image-input-manifest" "$manifest"
           [ -z "$(find "$in" -type l)" ] || { echo "::error::the image-input artifact holds a symlink"; exit 1; }
           # Calls "$1" with the mode, the type and the path of each manifest entry.
           each() {
@@ -518,7 +521,7 @@ jobs:
                 echo "::error::the manifest holds a bad entry"; exit 1
               fi
               "$1" "$mode" "$type" "$path"
-            done < "$src/image-input.manifest"
+            done < "$manifest"
           }
           make() {
             case "$2" in
