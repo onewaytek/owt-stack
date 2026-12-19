@@ -29,7 +29,6 @@ name: Pin releases
 # the version `image.yaml` holds is pinned, so it never rolls an environment back; a
 # deliberate rollback is a pull request written by hand.
 #
-# Every stream also gets one ::notice:: line and a job-summary row with its outcome (README).
 # The candidate's digest is read from its manifest and the image is verified before it is
 # pinned: `cosign verify`, keyless. image.yml is a reusable workflow, so the certificate's
 # identity is <org>/owt-stack's `image.yml` (at the ref the app calls it at) and the app's
