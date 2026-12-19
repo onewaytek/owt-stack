@@ -5677,7 +5677,7 @@ class no selector defines. Classes inside `{% if %}` count; one built around an
 expression (`owt-alert-{{ level }}`) is skipped. The allowlist names script and test
 hooks that nothing styles on purpose, exactly or as a prefix ending in `*`. A missing
 stylesheet fails rather than passes, so the test runs where the stylesheet is built
-(`just css` first); `undefined_classes` returns the list instead of failing. In CI the
+(`just test` builds it first when `package.json` defines `css:build`, and says to run `npm ci` if `node_modules` is missing); `undefined_classes` returns the list instead of failing. In CI the
 `css` job builds the stylesheet apart from the job that runs the tests, so an app that
 calls this check sets `css-for-tests: true` on `rust-ci.yml`: the test job then runs
 `npm ci` and the `css-script` before the checks (off by default; ignored when
@@ -6214,7 +6214,7 @@ just db           # Postgres 18 and Redis 8 (compose.yaml), then the migrations
 eval "$(just dev-db)"  # or: a migrated database of this worktree's own on a shared server
 just dev          # the app, with the stylesheet rebuilt on change
 just check        # the gate: fmt, time-lint, audit, clippy, rustdoc, .sqlx freshness, tests
-just test --test worlds
+just test --test worlds  # builds the stylesheet first when package.json has css:build (npm ci before)
 just prepare      # regenerate .sqlx/ after changing a query
 just drift        # the vendored scaffolding against the owt-stack release Cargo.lock pins
 just time-lint --update  # rewrite .time-lint-baseline after fixing findings ("Time and dates")
