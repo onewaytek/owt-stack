@@ -8,8 +8,9 @@
 # is refused; an image cosign does not verify is a warning and no pin; and a rerun adds
 # nothing. Pull requests: one per app, channel, variant and mode, auto-merge for `auto`,
 # `production` label for `pr`, an older pin closed as superseded, a pin closed by hand
-# not reopened, the validate workflow dispatched after each push. `just templates` runs
-# it; it needs bash 4 and git, and no network.
+# not reopened, the validate workflow dispatched after each push, and one report line and
+# summary row per stream (pinned, up to date, no release, a warning when no tag matches the
+# channel). `just templates` runs it; it needs bash 4 and git, and no network.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -155,7 +156,7 @@ env_() { # env_ DIR CHANNEL PROMOTE VARIANT VERSION
 export PATH="$work/bin:$PATH" GH_LOG="$work/gh.log" PRS="$work/prs" REG="$work/reg" \
   REG_LOG="$work/curl.log" COSIGN_LOG="$work/cosign.log" UNSIGNED="$work/unsigned" FOREIGN="$work/foreign"
 export GH_TOKEN=t GH_REPO=o/deployments ORG=myorg VALIDATE=validate.yml REGISTRY=ghcr.io
-export GITHUB_ACTOR=bot SOURCE=https://example.test/run/1 GITHUB_OUTPUT="$work/out"
+export GITHUB_ACTOR=bot SOURCE=https://example.test/run/1 GITHUB_OUTPUT="$work/out" GITHUB_STEP_SUMMARY="$work/summary"
 : >"$PRS"; : >"$GH_LOG"; : >"$REG_LOG"; : >"$COSIGN_LOG"; : >"$UNSIGNED"; : >"$FOREIGN"
 
 fails=0
@@ -163,7 +164,7 @@ check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails
 
 run() { # run: a fresh clone each time, as the workflow checks out
   rm -rf "$work/deployments"; git clone -q "$work/origin.git" "$work/deployments" 2>/dev/null
-  : >"$GITHUB_OUTPUT"; : >"$GH_LOG.last"
+  : >"$GITHUB_OUTPUT"; : >"$GH_LOG.last"; : >"$GITHUB_STEP_SUMMARY"
   RC=0
   (cd "$work/deployments" && bash -c "$(cat "$work/pin.sh")") >"$work/run.log" 2>&1 || RC=$?
   [ -z "${DEBUG:-}" ] || { cat "$work/run.log"; cat "$PRS"; }
@@ -227,6 +228,8 @@ check "the step never force-pushes or pushes the default branch" \
   '! grep -Eq "push.*(--force|-f |main)" "$work/pin.sh"'
 check "the output lists the pull requests" \
   '[ "$(grep "^pull-requests=" "$GITHUB_OUTPUT" | tr " " "\n" | grep -c example.test)" = 3 ]'
+check "every stream reports its outcome: a newer release is pinned"   'grep -qxF "::notice::myapp rc: newest verified 1.0.1-rc.1; environments: rc=0.0.1-rc.0; pinned" "$work/run.log" && grep -qxF "::notice::myapp stable (hsm): newest verified 1.0.0-hsm; environments: hsm=0.9.0-hsm; pinned" "$work/run.log" && grep -qxF "::notice::myapp stable: newest verified 1.0.0; environments: prod=0.9.0; pinned" "$work/run.log"'
+check "the job summary has a table row for each stream"   '[ "$(grep -c "^| myapp | " "$GITHUB_STEP_SUMMARY")" = 3 ] && grep -qxF "| myapp | rc | 1.0.1-rc.1 | rc=0.0.1-rc.0 | pinned |" "$GITHUB_STEP_SUMMARY" && grep -q "^| App | Channel | Newest verified | Environments | Outcome |" "$GITHUB_STEP_SUMMARY"'
 
 t1=$(git -C "$work/origin.git" rev-parse "$(branch rc-auto-1.0.1-rc.1)")
 run
@@ -243,6 +246,7 @@ check "a candidate below the base's version opens nothing" \
 setbase rc 1.0.1-rc.1
 run
 check "the same version as the base's is not pinned again" '! grep -q "^gh pr create" "$GH_LOG.last"'
+check "an environment at the newest release reports up to date"   'grep -qxF "::notice::myapp rc: newest verified 1.0.1-rc.1; environments: rc=1.0.1-rc.1; up to date" "$work/run.log" && grep -qxF "| myapp | rc | 1.0.1-rc.1 | rc=1.0.1-rc.1 | up to date |" "$GITHUB_STEP_SUMMARY"'
 
 # A newer rc, signed: a pull request, and the older pin is closed as superseded.
 setbase rc 0.0.1-rc.0
@@ -315,6 +319,13 @@ check "a refused auto-merge does not stop the streams after it" \
   'has rc-auto-1.0.1-rc.3 && has stable-pr-1.6.0 && [ "$(wc -l <"$PRS")" = "$((before + 2))" ]'
 check "the output lists both pull requests after a refused auto-merge" \
   'grep -q "^pull-requests=.*pull/$((before + 1)).*pull/$((before + 2))" "$GITHUB_OUTPUT"'
+
+# A package with no image of a stream's channel (only floating tags): a warning, and a
+# row for each stream.
+printf '%s
+' latest rc 1 >"$work/reg/myapp.tags"
+run
+check "no tag of the channel is a warning and a row, and the run succeeds"   '[ "$RC" = 0 ] && grep -q "^::warning::myapp rc: no tag of this channel" "$work/run.log" && grep -q "^::warning::myapp stable (hsm): no tag of this channel" "$work/run.log" && grep -qxF "::notice::myapp stable: newest verified none; environments: prod=0.9.0; no release in the registry" "$work/run.log" && grep -qxF "| myapp | stable | none | prod=0.9.0 | no release in the registry |" "$GITHUB_STEP_SUMMARY"'
 
 # A package this repository cannot read: a warning, the other apps carry on, no failure.
 rm "$work/reg/myapp.tags"

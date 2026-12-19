@@ -8343,7 +8343,17 @@ same digest changes nothing and leaves the open pull request, and any choice mad
 alone; another digest for the same version adds a commit to the pin branch (never a
 force push); a pin the base already holds opens nothing; and a pin whose pull request a
 person closed is not opened again. A package it cannot read, or an app no tag of which
-matches, is a warning or notice, not a failure.
+matches, is a warning, not a failure.
+
+Every stream gets one `::notice::` line in the run's log, whatever came of it:
+`myapp rc: newest verified 1.4.2-rc.1; environments: dev=1.4.1-rc.3 staging=1.4.1-rc.3;
+pinned` (on one line; a variant follows the channel as `stable (hsm)`). It names the
+newest verified version (`none` when there is none), the version each environment runs,
+and the outcome: `pinned`, `up to date`, `no release in the registry`, or `not pinned`
+with the reason (a higher open pin, a pin closed by hand). When the app's tag list holds
+no tag of the channel at all, the line is preceded by a `::warning::`: the package has no
+images of that channel, which a month without new images would otherwise hide. The job
+summary carries the same rows as a table.
 
 Pull requests opened with `GITHUB_TOKEN` start no workflows, so after each push it runs
 `gh workflow run <validate-workflow> --ref <pin branch>` and the required check reports

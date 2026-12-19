@@ -36,6 +36,10 @@ name: Pin releases
 # <org>/<app>'s own run of the shared workflow passes. An image that does not verify is a
 # warning and no pin.
 #
+# Every stream gets one ::notice:: line and a job-summary row: the newest verified version,
+# what each environment runs, and the outcome; a package with no tag of the channel at all
+# is a ::warning:: too (README, "Rollout").
+#
 # The pull requests are the flow deploy-pin used: one branch and pull request per app,
 # channel, variant and promotion mode, rewriting only `image.yaml` (repository, digest,
 # version). `promote: auto` turns auto-merge on (squash); `promote: pr` labels the pull
@@ -225,12 +229,16 @@ jobs:
 
           # The newest verified release of a stream: sets CAND_VERSION and CAND_DIGEST
           # (both empty when there is none). Memoised, so a stream's environments share it.
-          declare -A cand_version=() cand_digest=()
+          # CAND_ANY is 1 when the tag list holds a tag of the stream's channel at all.
+          declare -A cand_version=() cand_digest=() cand_any=()
           candidate() {
             local app=$1 channel=$2 variant=$3 key="$1|$2|$3" re t best="" digest
             CAND_VERSION=""; CAND_DIGEST=""
-            if [[ -n ${cand_version[$key]+x} ]]; then CAND_VERSION=${cand_version[$key]}; CAND_DIGEST=${cand_digest[$key]}; return 0; fi
-            cand_version[$key]=""; cand_digest[$key]=""
+            if [[ -n ${cand_version[$key]+x} ]]; then
+              CAND_VERSION=${cand_version[$key]}; CAND_DIGEST=${cand_digest[$key]}; CAND_ANY=${cand_any[$key]}
+              return 0
+            fi
+            cand_version[$key]=""; cand_digest[$key]=""; cand_any[$key]=""; CAND_ANY=""
             list_tags "$app"
             re="^$semver"
             [[ $channel == rc ]] && re+='-rc\.[0-9]+'
@@ -241,6 +249,7 @@ jobs:
               if [[ -z $best || $(vcmp "$t" "$best" "$variant") == 1 ]]; then best=$t; fi
             done <<<"${tags[$app]}"
             [[ -n $best ]] || return 0
+            cand_any[$key]=1; CAND_ANY=1
             if ! digest=$(curl -sSfI --retry 3 -H "Authorization: Bearer ${tokens[$app]}" \
                 -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json" \
                 "https://$REGISTRY/v2/$ORG/$app/manifests/$best" \
@@ -259,6 +268,15 @@ jobs:
             CAND_VERSION=$best; CAND_DIGEST=$digest
           }
 
+          # One line per stream, whatever came of it, in the log and in the job summary:
+          # report STATUS (APP, CHANNEL, VARIANT, VERSION and ENVS are the stream's).
+          summary=${GITHUB_STEP_SUMMARY:-/dev/null}
+          report() {
+            local status=$1 stream="$APP $CHANNEL${VARIANT:+ ($VARIANT)}"
+            echo "::notice::$stream: newest verified ${VERSION:-none}; environments: ${ENVS% }; $status"
+            echo "| $APP | $CHANNEL${VARIANT:+ ($VARIANT)} | ${VERSION:-none} | ${ENVS% } | $status |" >>"$summary"
+          }
+
           declare -A streams=()
           shopt -s nullglob
           for t in apps/*/*/target.yaml; do
@@ -275,12 +293,30 @@ jobs:
             echo "pull-requests=" >> "$GITHUB_OUTPUT"; exit 0
           fi
 
+          {
+            echo "### Pin releases"
+            echo
+            echo "| App | Channel | Newest verified | Environments | Outcome |"
+            echo "| --- | --- | --- | --- | --- |"
+          } >>"$summary"
           urls=()
           while IFS= read -r key; do
             IFS='|' read -r APP CHANNEL VARIANT promote <<<"$key"
             candidate "$APP" "$CHANNEL" "$VARIANT"
             VERSION=$CAND_VERSION; DIGEST=$CAND_DIGEST
-            [[ -n $VERSION ]] || continue
+            ENVS=""
+            for d in ${streams[$key]}; do
+              cur=$(yq '.image.version // ""' "$d/image.yaml" 2>/dev/null || true)
+              [[ -n $cur && $cur != null ]] || cur=none
+              ENVS+="${d##*/}=$cur "
+            done
+            if [[ -z $VERSION ]]; then
+              if [[ -z $CAND_ANY ]]; then
+                echo "::warning::$APP $CHANNEL${VARIANT:+ ($VARIANT)}: no tag of this channel in $REGISTRY/$ORG/$APP; the package has no images of that channel"
+              fi
+              report "no release in the registry"
+              continue
+            fi
             repo="$REGISTRY/$ORG/$APP"
             git checkout -q "$base"
             prefix="deploy-pin/${APP}-${CHANNEL}${VARIANT:+-$VARIANT}-${promote}-"
@@ -301,7 +337,7 @@ jobs:
               fi
               dirs+="$d "
             done
-            [[ -n $dirs ]] || continue
+            if [[ -z $dirs ]]; then report "up to date"; continue; fi
             # An open pin of the stream that is higher than the candidate stands.
             newer=""
             while read -r head; do
@@ -313,12 +349,12 @@ jobs:
             done < <(gh pr list --state open --json headRefName \
               --jq ".[].headRefName | select(startswith(\"$prefix\"))")
             if [[ -n $newer ]]; then
-              echo "::notice::$APP $CHANNEL${VARIANT:+ ($VARIANT)} ($promote) already has $newer; $VERSION is lower, so nothing is pinned"
+              report "not pinned: already has $newer, which is higher"
               continue
             fi
             # A pin a person closed unmerged is theirs to reopen.
             if [[ -n $(gh pr list --state closed --head "$branch" --json url --jq '.[0].url // empty') ]]; then
-              echo "::notice::the pull request for $branch was closed; $APP $VERSION is not pinned again"
+              report "not pinned: the pull request for $branch was closed"
               continue
             fi
             # A rerun continues the branch with ordinary commits; it never rewrites history.
@@ -352,8 +388,9 @@ jobs:
             # The environments' image.yaml files equal the base's: they already run this pin.
             files=(); for d in $dirs; do files+=("$d/image.yaml"); done
             if git diff --quiet "$base" HEAD -- "${files[@]}"; then
-              echo "::notice::${names[*]} already run $VERSION ($DIGEST)"; continue
+              report "up to date"; continue
             fi
+            report pinned
             # Pull requests opened with GITHUB_TOKEN start no workflows: dispatch the
             # caller's validation on the branch, so the required check reports on its head.
             if [[ -n $pushed && -n $VALIDATE ]]; then
