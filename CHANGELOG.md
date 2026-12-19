@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.1](https://github.com/onewaytek/owt-stack/compare/v0.20.0...v0.20.1) (2026-12-19)
+
+
+### Features
+
+* **deploy:** report each stream's outcome in pin-releases ([#468](https://github.com/onewaytek/owt-stack/issues/468)) ([460d2be](https://github.com/onewaytek/owt-stack/commit/460d2be26844a800987aa565f656874323f6fa9c))
+
 ## [0.20.0](https://github.com/onewaytek/owt-stack/compare/v0.19.1...v0.20.0) (2026-12-19)
 
 
