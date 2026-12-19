@@ -186,8 +186,7 @@ impl Every {
             let mut date = owt_time::local_date(now, zone).next_day()?;
             // A boundary pushed past midnight by a gap can belong to the day before.
             for _ in 0..4 {
-                let boundary = daily(*at, zone, date);
-                if boundary <= now {
+                if let Some(boundary) = daily(*at, zone, date).filter(|b| *b <= now) {
                     return Some(boundary.into());
                 }
                 date = date.previous_day()?;
@@ -209,8 +208,7 @@ impl Every {
             let first = owt_time::local_date(now, zone);
             let mut date = first.previous_day().unwrap_or(first);
             for _ in 0..4 {
-                let boundary = daily(*at, zone, date);
-                if boundary > now {
+                if let Some(boundary) = daily(*at, zone, date).filter(|b| *b > now) {
                     return Some(boundary.into());
                 }
                 let Some(next) = date.next_day() else { break };
@@ -250,8 +248,8 @@ impl Every {
 const DAY: Duration = Duration::from_hours(24);
 
 /// The instant `at` shows on `date` in `zone`: the later side of a gap, the first
-/// occurrence in a fold.
-fn daily(at: Time, zone: &Zone, date: Date) -> OffsetDateTime {
+/// occurrence in a fold; `None` where the instant is outside `time`'s range.
+fn daily(at: Time, zone: &Zone, date: Date) -> Option<OffsetDateTime> {
     owt_time::resolve(PrimitiveDateTime::new(date, at), zone).compatible()
 }
 

@@ -5173,8 +5173,8 @@ assert_eq!(day.end - day.start, time::Duration::hours(23));
 
 // A typed wall time must happen exactly once: a gap (never happens) and a fold
 // (happens twice) are refused with a message the form can show, and `choose` takes
-// the occurrence the person then picks. `compatible()` is the never-failing policy
-// for computed times.
+// the occurrence the person then picks. `compatible()` is the policy
+// for computed times: it gives an instant for every wall time that has one.
 assert!(resolve(datetime!(2027-03-14 02:30), &zone).for_entry(&zone).is_err());
 let fold = resolve(datetime!(2027-11-07 01:30), &zone);
 assert!(matches!(fold, Resolved::Fold { .. }));
@@ -5183,6 +5183,12 @@ assert_eq!(
     "2027-11-07 01:30 happens twice in America/Chicago: CDT (-05:00) or CST (-06:00)"
 );
 assert_eq!(fold.choose(Occurrence::Later), Some(datetime!(2027-11-07 07:30 UTC)));
+
+// A wall time past the range `time` can hold is `OutOfRange`: no instant, never UTC.
+let last = resolve(datetime!(9999-12-31 23:30), &zone);
+assert!(matches!(last, Resolved::OutOfRange { .. }));
+assert_eq!(last.compatible(), None);
+assert!(matches!(last.for_entry(&zone), Err(owt_time::EntryError::OutOfRange { .. })));
 
 // Calendar days from a civil start; due through 23:59 local, overdue from 00:00.
 let deadline = Deadline::after(date!(2027 - 01 - 01), 30);
@@ -5204,7 +5210,7 @@ assert_eq!(calendar.add_business_days(date!(2027 - 07 - 02), 1), date!(2027 - 07
 | `today(clock, &zone)` | the civil date now in `zone` |
 | `local_date(t, &zone)`, `local_date_time(t, &zone)`, `in_zone(t, &zone)` | an instant's civil date, wall time, or the instant at the zone's offset |
 | `day_bounds(d, &zone)`, `range_bounds(from, to_inclusive, &zone)` | half-open `Range<OffsetDateTime>` in UTC |
-| `resolve(wall, &zone)` | `Resolved::Unique`, `Gap { earlier, later }` or `Fold { earlier, later }`; `.unique()`, `.for_entry(&zone)` (refuses gaps and folds with an `EntryError` naming both offsets), `.choose(Occurrence::Earlier \| Later)` (the occurrence a person picked), `.compatible()` (gap moves forward, first of a fold) |
+| `resolve(wall, &zone)` | `Resolved::Unique`, `Gap { earlier, later }`, `Fold { earlier, later }` or `OutOfRange { wall }` (the instant is outside `time`'s years ±9999; never read as UTC); `.unique()`, `.for_entry(&zone)` (refuses gaps, folds and out-of-range times with an `EntryError` naming the problem), `.choose(Occurrence::Earlier \| Later)` (the occurrence a person picked), `.compatible()` (`Option`: gap moves forward, first of a fold, `None` out of range) |
 | `Deadline::after(start, days)`, `.on(due)`, `.extended(days)` | a civil due date; `.status(today)` is `OnTime { days_left }`, `DueToday` or `Overdue { days }`; `.overdue_from(&zone)` is the instant it is missed |
 | `Calendar::weekdays()`, `Calendar::new(weekdays)` | `.with_closures(..)`, `.with_us_federal_holidays(years)`, `.is_business_day(d)`, `.business_days_between(from, to)`, `.add_business_days(d, n)` |
 | `calendar::us_federal_holidays(year)` | the eleven holidays of 5 U.S.C. 6103 with their observed dates |
