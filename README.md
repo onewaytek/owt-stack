@@ -8309,10 +8309,13 @@ not `N.N.N` with an optional `-suffix` fails the run with an error naming the fi
 pins nothing, so a hand edit cannot switch the guard off.
 
 Before it pins, it resolves the candidate's digest from the registry's manifest and
-verifies the image: `cosign verify`, keyless, the signer being a workflow of
-`<org>/<app>` on GitHub's OIDC issuer, which is how `image.yml` signs. An image that does
-not verify is a warning and nothing is pinned; the environment keeps what it runs. cosign
-is a release binary checked against its SHA-256.
+verifies the image: `cosign verify`, keyless, on GitHub's OIDC issuer. `image.yml` is a
+reusable workflow, so the certificate's identity is `<org>/owt-stack`'s `image.yml` (at
+whatever ref the app calls it at) and `<org>/<app>` is the certificate's GitHub workflow
+repository; the check requires both, so only the app's own run of the shared workflow
+passes, never another repository's. An image that does not verify is a warning and
+nothing is pinned; the environment keeps what it runs. cosign is a release binary
+checked against its SHA-256.
 
 The pull requests are one per app, channel, variant and mode, each rewriting only the
 matching environments' `image.yaml` (`repository`, `digest`, `version`): `promote: auto`
