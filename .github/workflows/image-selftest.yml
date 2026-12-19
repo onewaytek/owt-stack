@@ -55,6 +55,18 @@ jobs:
       builder: docker
       context: tests/image-sample
       dockerfile: tests/image-sample/Dockerfile
+  # A plain Debian container in place of the default: the steps that install node and
+  # sccache for a container without them, and a build that needs no tar in the job.
+  check-crane-override:
+    permissions: {contents: read}
+    uses: ./.github/workflows/image-check.yml
+    with:
+      container: mirror.gcr.io/library/rust:1-trixie
+      bin: image-sample
+      cargo-args: --manifest-path tests/image-sample/Cargo.toml --target-dir target
+      assets-script: ""
+      sccache-redis: ""
+      files: tests/image-sample/files
   image-crane:
     if: inputs.image
     needs: [check-crane, check-docker]

@@ -1,6 +1,6 @@
 name: Actions cleanup
 
-# Reusable: delete the `image-layer` artifacts image.yml and image-check.yml hand
+# Reusable: delete the `image-layer` and `image-input` artifacts image.yml and image-check.yml hand
 # from their build job to the jobs after it, once their run has completed and no job
 # of it can still read the layer, so they do not count against the account's Actions
 # storage for the day they are kept. Artifact storage is billed by the hour; the layer
@@ -44,7 +44,7 @@ on:
       names:
         description: The artifact names deleted, space-separated.
         type: string
-        default: image-layer
+        default: image-layer image-input
       consumers:
         description: >-
           The jobs that read the artifacts, space-separated, matched against the last

@@ -180,7 +180,7 @@ image-check:
     # Without what differs by design: the release's version and its tag checkout (two
     # steps), the commit output, and image-check.yml's own checkout.
     build() {
-        job "$1" build | sed -e '/^    outputs:$/,/^      commit:/d' -e '/RAW_VERSION/d' \
+        job "$1" build | sed -e '/^      # Recorded by the checkout/,/^      commit:/d' -e '/RAW_VERSION/d' \
             -e '/^      # The event.s own checkout/,/^          persist-credentials: false$/d' \
             -e '/^      - name: Resolve version$/,/^          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"$/d' \
             -e '/^      # The ref is qualified/,/^          persist-credentials: false$/d'
