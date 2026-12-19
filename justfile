@@ -109,7 +109,7 @@ templates:
             GIT_CONFIG_VALUE_0=true "$@"
     }
     for t in templates/openshift/apply-test.sh templates/openshift/env-test.sh \
-        scripts/bao-set-test.sh scripts/board-file-cards-test.sh scripts/deploy-pin-test.sh scripts/housekeeping-test.sh \
+        scripts/bao-set-test.sh scripts/board-file-cards-test.sh scripts/pin-releases-test.sh scripts/housekeeping-test.sh \
         scripts/owt-audit-test.sh scripts/rust-ci-test.sh scripts/template-drift-test.sh \
         scripts/toolchain-test.sh \
         scripts/time-lint-test.sh; do
