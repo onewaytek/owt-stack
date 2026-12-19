@@ -152,6 +152,53 @@ refuses "a tag for a digest" "digest" -f "$base" --set image.digest=latest
 refuses "a tunnel host alone" "tunnel" -f "$base" --set tunnel.host=myapp.example.com
 refuses "a route timeout without a unit" "routeTimeout" -f "$base" --set routeTimeout=300
 refuses "a role prefix with a hyphen" "rolePrefix" -f "$base" --set database.rolePrefix=my-app
+refuses "a negative minReadySeconds" "minReadySeconds" -f "$base" --set minReadySeconds=-1
+refuses "an unknown liveness type" "livenessType" -f "$base" --set probes.livenessType=exec
+refuses "an init container without a name" "name" -f "$base" --set-json extraInitContainers='[{"args":["x"]}]'
+refuses "an extra route without a host" "host" -f "$base" --set-json extraRoutes='[{"name":"x"}]'
+refuses "an extra route timeout without a unit" "timeout" -f "$base" --set-json extraRoutes='[{"name":"x","host":"h","timeout":"5"}]'
+holds "defaults leave the own-template options out" "$base" \
+  '.[] | select(.kind == "Deployment") | (.spec | has("minReadySeconds") | not)
+     and (.spec.template.spec.initContainers | length == 1)
+     and (.spec.template.spec.containers[0] | has("lifecycle") | not)
+     and (.spec.template.spec.containers[0].livenessProbe | has("httpGet") and (has("timeoutSeconds") | not))' \
+  '[.[] | select(.kind == "Route")] | length == 1' \
+  '.[] | select(.kind == "Cluster") | .spec | has("postgresql") | not'
+holds "own-template options" "$here/own-template.yaml" \
+  '.[] | select(.kind == "Deployment") | .spec.minReadySeconds == 10
+     and .spec.template.spec.terminationGracePeriodSeconds == 60' \
+  '.[] | select(.kind == "Deployment") | .spec.template.spec as $p
+     | ($p.initContainers | map(.name)) == ["migrate", "seed", "warm"]
+       and ($p.initContainers[1] | .args == ["seed"] and (has("command") | not)
+         and .image == $p.initContainers[0].image and .env == $p.initContainers[0].env
+         and .envFrom == $p.initContainers[0].envFrom
+         and .volumeMounts == $p.initContainers[0].volumeMounts
+         and .resources == $p.initContainers[0].resources
+         and .securityContext == $p.initContainers[0].securityContext)
+       and ($p.initContainers[2] | .command == ["/bin/warm"] and .args == ["--fast"])' \
+  '.[] | select(.kind == "Deployment") | .spec.template.spec.containers[0]
+     | .lifecycle.preStop.exec.command == ["/bin/sh", "-c", "myapp drain; sleep 20"]
+       and (.envFrom | any(.configMapRef.name == "myapp-extra"))
+       and (.envFrom | any(.secretRef.name == "myapp-more"))' \
+  '.[] | select(.kind == "Deployment") | .spec.template.spec.containers[0]
+     | .startupProbe.periodSeconds == 2 and .startupProbe.failureThreshold == 90
+       and (.startupProbe | has("timeoutSeconds") | not)
+       and .readinessProbe.periodSeconds == 3 and .readinessProbe.timeoutSeconds == 4
+       and .readinessProbe.failureThreshold == 5
+       and .readinessProbe.httpGet.path == "/readyz"
+       and .livenessProbe.tcpSocket.port == "http" and (.livenessProbe | has("httpGet") | not)
+       and .livenessProbe.periodSeconds == 7 and .livenessProbe.timeoutSeconds == 8
+       and .livenessProbe.failureThreshold == 9' \
+  '.[] | select(.kind == "Cluster") | .spec.postgresql
+     | .parameters == {shared_buffers: "256MB", "auto_explain.log_min_duration": "500ms", idle_session_timeout: "0"}
+       and .shared_preload_libraries == ["auto_explain"]' \
+  '[.[] | select(.kind == "Route")] | length == 3
+     and any(.[]; .metadata.name == "myapp-stream" and .spec.host == "stream.myapp.example.com"
+       and .metadata.annotations["haproxy.router.openshift.io/timeout"] == "1h"
+       and .spec.to.name == "myapp" and .spec.port.targetPort == "http"
+       and .spec.tls == {termination: "edge", insecureEdgeTerminationPolicy: "Redirect"})
+     and any(.[]; .metadata.name == "myapp-plain"
+       and .metadata.annotations["haproxy.router.openshift.io/timeout"] == "30s")'
 holds "chart features" "$here/features.yaml" \
   '[.[] | select(.kind == "ExternalSecret")] | length == 4' \
   '.[] | select(.kind == "ExternalSecret" and .metadata.name == "myapp-db-runtime")

@@ -22,8 +22,12 @@ image:
 
 port: 8000                 # PORT
 replicas: 1                # REPLICAS
+# The pods' time to stop after preStop (below) and SIGTERM: a preStop that sleeps
+# needs a grace period longer than the sleep plus the app's own shutdown.
 terminationGracePeriodSeconds: 30  # TERMINATION_GRACE_PERIOD
 routeTimeout: 30s          # ROUTE_TIMEOUT, with its unit
+# Seconds a new pod must be ready before it counts as available; empty sets none.
+minReadySeconds: ""
 memoryLimit: 512Mi         # MEMORY_LIMIT
 rustLog: info              # RUST_LOG
 sessionIdleTimeout: 30m    # SESSION_IDLE_TIMEOUT
@@ -42,6 +46,12 @@ database:
   storageClass: lvms-vg1   # STORAGE_CLASS
   # DB_ROLE_PREFIX: empty is `name` with each hyphen as an underscore.
   rolePrefix: ""
+  # Merged into the Cluster's spec.postgresql.parameters (a map of name to value,
+  # for example shared_buffers: 256MB, auto_explain.log_min_duration: 500ms,
+  # idle_session_timeout: 0); CNPG refuses the ones it manages itself. Empty sets none.
+  parameters: {}
+  # spec.postgresql.shared_preload_libraries, for example [auto_explain].
+  sharedPreloadLibraries: []
 
 backup:
   snapshotClass: lvms-vg1        # SNAPSHOT_CLASS
@@ -59,10 +69,36 @@ backup:
 # own (a name given twice takes the last value), Secrets or ConfigMaps read whole
 # after `<name>-env`, volumes and their mounts, and the probes' paths.
 extraEnv: []
+# Entries are envFrom sources as Kubernetes has them: `- secretRef: {name: x}` or
+# `- configMapRef: {name: x}`.
 extraEnvFrom: []
 extraVolumes: []
 extraVolumeMounts: []
+# Init containers that run after `migrate`, in the app image, each `{name, args}`
+# (optionally `command`), with migrate's environment, mounts, resources and security
+# context: an idempotent seeding step, for example.
+extraInitContainers: []
+  # - name: seed
+  #   args: [seed]
+# The app container's lifecycle.preStop, as Kubernetes has it, for example an exec that
+# signals a socket drain and then sleeps. It runs before SIGTERM and counts against
+# terminationGracePeriodSeconds, so that must exceed the preStop's time plus the app's
+# own shutdown. Empty sets none.
+lifecycle: {}
+  # preStop:
+  #   exec: {command: [/bin/sh, -c, "myapp drain; sleep 20"]}
+# More Routes to the app's Service, each `<name>-<entry name>` with the main Route's
+# TLS settings and the host given; `timeout` defaults to routeTimeout.
+extraRoutes: []
+  # - {name: stream, host: stream.myapp.example.com, timeout: 1h}
 probes:
+  # http (httpGet on livenessPath) or tcp (tcpSocket on the http port, for an app whose
+  # liveness must not depend on its own handlers).
+  livenessType: http
+  # Per probe: periodSeconds, failureThreshold and, when set, timeoutSeconds.
+  startup: {periodSeconds: 5, failureThreshold: 60}
+  readiness: {periodSeconds: 10}
+  liveness: {periodSeconds: 30}
   startupPath: /healthz
   # owt_web::readyz; an app that serves no /readyz sets /healthz.
   readinessPath: /readyz

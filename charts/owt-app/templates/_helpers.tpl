@@ -82,6 +82,17 @@ argocd.argoproj.io/sync-options: Prune=false,Delete=false
 {{- end }}
 {{- end -}}
 
+{{/* One probe's tuning (values.yaml probes.<probe>): its period, failure threshold and, when set, timeout. */}}
+{{- define "owt.probeTuning" -}}
+periodSeconds: {{ .periodSeconds }}
+{{- with .timeoutSeconds }}
+timeoutSeconds: {{ . }}
+{{- end }}
+{{- with .failureThreshold }}
+failureThreshold: {{ . }}
+{{- end }}
+{{- end -}}
+
 {{/* The pod-template security context every container of the app runs with. */}}
 {{- define "owt.securityContext" -}}
 runAsNonRoot: true
