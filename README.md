@@ -6527,6 +6527,7 @@ jobs:
     with:
       check-command: just check
       skip-unbuilt: true     # a change of only docs or workflow pins skips the checks
+      workflow-lint: true    # actionlint over .github/workflows/ (the default; false to skip)
       database: myapp        # empty for no Postgres
       postgres-major: "18"   # the major the CNPG cluster runs
       redis: true
@@ -6796,6 +6797,13 @@ jobs:
   the advisory database as of the promotion. The image is still built, scanned,
   verified, signed and attested on `rc` as before, and main's release still checks its
   merge commit, which no PR checked.
+- **A workflow file that does not load fails the pull request.** `rust-ci.yml`'s `workflows` job
+  runs actionlint (a pinned release binary, checked against its SHA-256; shellcheck on the
+  `run:` steps where the runner has it) over `.github/workflows/` and fails on any finding,
+  so a YAML error shows as a failed check (`ci / workflows`) rather than a 0-job run named by
+  the file's path. It is on by default; `workflow-lint: false` on the call turns it off. A
+  finding that is a false positive is ignored with actionlint's `-ignore` in that job, with
+  the reason beside it.
 - **A change that builds nothing skips the checks** with `skip-unbuilt: true` on the
   `rust-ci.yml` call: Markdown and licence files outside a `templates/` directory that
   no other file or symlink names, by file name or by a directory they sit in (a README

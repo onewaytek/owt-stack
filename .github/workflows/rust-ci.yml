@@ -212,6 +212,12 @@ on:
           promotion passes promote-rc.yml's `base`). Empty: a `ref` is always checked.
         type: string
         default: ""
+      workflow-lint:
+        description: >-
+          Run actionlint over .github/workflows/ (the `workflows` job) and fail on any
+          finding, so a workflow file that does not load fails the pull request.
+        type: boolean
+        default: true
       sccache-redis:
         description: >-
           The Redis that sccache reads and writes compiled objects through
@@ -266,6 +272,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # actionlint's release binary for linux/amd64, checked against this SHA-256 before
+  # the workflows job runs it (as cosign is in rust-builder.yml).
+  ACTIONLINT_VERSION: "1.7.12"
+  ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
   SQLX_OFFLINE: "true"
   # sqlx-cli for the gate and the sqlx check (see "Does the app need sqlx-cli").
   SQLX_CLI_VERSION: "0.9.0"
@@ -1022,3 +1032,38 @@ jobs:
         with:
           path: .owt-rust-ci-passed
           key: owt-rust-ci-passed-${{ github.run_id }}-${{ github.run_attempt }}-${{ needs.tested.outputs.entry }}
+
+  # A workflow file that does not load runs as a 0-job failure named by its path, which
+  # no pull request check shows. actionlint reads every file in .github/workflows/ and
+  # fails on any finding (shellcheck too, where the runner has it). A finding that is a
+  # false positive is ignored with `-ignore` below, with the reason.
+  workflows:
+    if: ${{ inputs.workflow-lint && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '"arc-openshift-k8s"') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Install actionlint
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/actionlint"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  $dir/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/actionlint.tar.gz" -C "$dir" actionlint
+          echo "$dir" >> "$GITHUB_PATH"
+      - name: actionlint
+        shell: bash
+        run: |
+          set -euo pipefail
+          # shellcheck on the run: steps where the runner has it, else off.
+          command -v shellcheck >/dev/null || set -- -shellcheck=
+          # False positive: actionlint's jobs context in `workflow_call` outputs lacks
+          # `result`, which GitHub provides there (the `gate` output above uses it).
+          actionlint -ignore 'property "result" is not defined in object type \{outputs: \{\}\}' "$@"
