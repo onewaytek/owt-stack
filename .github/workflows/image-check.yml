@@ -319,6 +319,7 @@ jobs:
             profile=(--profile "$PROFILE")
           fi
           # Unquoted on purpose: several arguments.
+          # shellcheck disable=SC2086
           cargo build "${profile[@]}" --locked --bin "$BIN" $CARGO_ARGS
       - name: sccache statistics
         if: ${{ always() && env.RUSTC_WRAPPER == 'sccache' }}
@@ -389,8 +390,11 @@ jobs:
             files+=("$f")
           done
           epoch="$SOURCE_EPOCH"
+          # The commas are tar's own option syntax.
+          # shellcheck disable=SC2054
           common=(--format=posix --pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime
             --sort=name --mtime="@${epoch}" --numeric-owner)
+          # shellcheck disable=SC2054
           mode=(--mode=go-w,u-s,g-s,-t)
           # The binary and its links are root's; a symlink keeps its own mode (0777).
           tar -C "$stage" "${common[@]}" "${mode[@]}" --owner=0 --group=0 --no-recursion \
