@@ -20,6 +20,15 @@
     },
     {
       "customType": "regex",
+      "description": "default: name:tag@sha256:digest, the `container` input of image.yml and image-check.yml: the owt-rust-builder image, which moves when it is rebuilt",
+      "managerFilePatterns": ["/^\\.github/workflows/image(-check)?\\.yml$/"],
+      "matchStrings": [
+        "default:\\s*(?<depName>ghcr\\.io/onewaytek/owt-rust-builder):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
       "description": "image: or value: name:tag@sha256:digest in the owt-app chart's default values and the OpenShift templates' parameter defaults (Redis, cloudflared); the pruner image names the cluster's internal registry, which Renovate cannot read",
       "managerFilePatterns": ["/^charts/owt-app/values\\.yaml$/", "/^templates/openshift/(redis|tunnel)\\.yaml$/"],
       "matchStrings": [

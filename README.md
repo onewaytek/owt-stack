@@ -7044,9 +7044,10 @@ with no Docker daemon and no privileges, from inputs rather than a Dockerfile, a
 makes what `templates/Dockerfile`'s runtime stage makes. Its `build` job compiles
 `cargo build --release --locked --bin <bin>` in the work directory (`/app`, where the
 Dockerfile builds too, so a path baked in with `env!("CARGO_MANIFEST_DIR")` holds in
-the image) in a Rust job container (`container`,
-default `mirror.gcr.io/library/rust:1-trixie`; through sccache when the app passes
-the secret), runs `npm ci` and `npm run <assets-script>`, and packs one layer:
+the image) in a Rust job container (`container`, default `ghcr.io/onewaytek/owt-rust-builder`, see
+"The builder image"; through sccache when the app passes the secret), runs `npm ci` and
+`npm run <assets-script>`, and hands its binary and `files` to the `scan` job, which
+packs one layer on the runner (the builder image has no tar):
 `/usr/local/bin/server` (root, 0755), any `bin-links` to it, the work directory
 (0755, owned by `workdir-owner`), and the `files` under it, owned by `files-owner`.
 Before the compile, the `build` job uploads a few bytes as the `artifact-quota-probe`
@@ -7073,6 +7074,7 @@ the template's:
 | `cargo-profile` | `release` | the profile `cargo build` uses (`--release`, else `--profile <name>`; `dev` installs from `target/debug`); meant for `image-check.yml`, see below |
 | `assets-script` | `css:build` (empty: no npm) | `ARG CSS_SCRIPT` |
 | `node-version` / `node-version-file` | `22` / none | the assets stage's `hi/nodejs` |
+| `container` | `ghcr.io/onewaytek/owt-rust-builder:1@sha256:…` | the build job's container; override only as "The builder image" says |
 | `files` | `static` | `COPY` into the work directory |
 | `files-owner` | `65532:0` | `--chown` |
 | `base-image` | `registry.access.redhat.com/hi/core-runtime:2` | the runtime `FROM` (a digest is used as given, also as `name:tag@sha256:…`) |
@@ -7207,14 +7209,14 @@ cluster already pulls the app's images, and two things show the whole image:
   YAML
   ```
 
-- Its files: the build job's `image-layer` artifact is the exact layer pushed
+- Its files: the `scan` job's `image-layer` artifact is the exact layer pushed
   (`gh run download <run-id> --repo <the app's repository> -n image-layer && tar -tvf
   layer.tar` lists paths, owners and modes, with `actions: read` there). It is kept
   for a day, or until `actions-cleanup.yml` deletes it ("Actions storage"): download it
   from a run whose verify, scan or push failed, or before the app's housekeeping runs.
 
-The binary is built in Debian's Rust image, not Hummingbird's (which has no `tar`
-for the setup actions), so the verify job checks the newest `GLIBC_` version the
+The binary is built in `owt-rust-builder` (Hummingbird's Rust, not the runtime base, whose
+glibc can be older), so the `scan` job checks the newest `GLIBC_` version the
 binary needs against the base's libc and fails rather than push an image that
 would not start. A test build of a released tag goes to a tag of its own with
 `tag: arc-test` (never `latest`, `rc` or a version). `builder: docker` builds the
@@ -7252,6 +7254,19 @@ Containerfile's last `RUN` is the smoke test: it fails the build unless node and
 resolve their libraries, node, npm, sccache, rustc and cargo answer `--version`, and git,
 cp, find, install, ln, stat and sha256sum are there. A job that needs tar, curl or awk
 cannot run in this container: move that step to the runner.
+
+The `container` input of `image.yml` and `image-check.yml` defaults to this image, pinned by
+digest (a regex manager in `renovate/base-images.json` moves the digest when the image is
+rebuilt). Their steps need no tar: the build job copies the checkout with `find` and `cp`,
+and hands the binary and `files` to the `scan` job, which packs the layer on the runner.
+The node and sccache steps run only when the container lacks them: `actions/setup-node`
+unless `node --version` is the major asked for, and the sccache install unless
+`sccache --version` is 0.18.0. So an override of `container` is justified when an app's
+build needs more than the default has (a C library or a tool its `build.rs` runs, say): use
+an image with bash, git, coreutils and find, that works as the job's root user and has
+the Rust toolchain of `rust-toolchain.toml`; node and sccache are installed when missing,
+which needs `curl` and `tar` there. Without such a need, leave the default.
+`rust-ci.yml` keeps its Debian default.
 
 **Checking the image between releases** (opt-in): the Dockerfile or the build
 inputs can break only in the image, and without a check that shows after a version is
