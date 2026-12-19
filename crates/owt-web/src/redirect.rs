@@ -14,12 +14,15 @@ use axum::http::{HeaderMap, header};
 ///
 /// A path here starts with one `/`. `//host` and `/\\host` are other sites to a
 /// browser, and so is anything with a scheme. Control characters are refused
-/// outright, because browsers strip tabs and newlines before parsing.
+/// outright, because browsers strip tabs and newlines before parsing. So is anything
+/// outside ASCII: a `Location` header takes no other text (`http` 1.6 refuses it), and a
+/// browser sends such a path percent-encoded.
 #[must_use]
 pub fn local(next: &str) -> Option<&str> {
     let ok = next.starts_with('/')
         && !next.starts_with("//")
         && !next.contains('\\')
+        && next.is_ascii()
         && !next.chars().any(char::is_control);
     ok.then_some(next)
 }
@@ -109,6 +112,12 @@ mod tests {
             h.insert(header::HOST, HeaderValue::from_static(host));
         }
         htmx_current_page(&h)
+    }
+
+    #[test]
+    fn a_path_outside_ascii_is_not_a_redirect_target() {
+        assert_eq!(local("/caf\u{e9}"), None);
+        assert_eq!(local("/caf%C3%A9"), Some("/caf%C3%A9"));
     }
 
     #[test]
