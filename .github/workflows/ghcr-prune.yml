@@ -293,6 +293,8 @@ jobs:
           jq -r '.[] | select(.kept) | .digest' "$work/classified.json" | sort -u > "$work/protected"
           if [ -s "$work/pins" ]; then
             jq -r '.[].digest' "$work/classified.json" | sort -u | comm -12 - "$work/pins" >> "$work/protected"
+            # sort -o reads all its input before it writes.
+            # shellcheck disable=SC2094
             sort -u -o "$work/protected" "$work/protected"
           fi
           jq -r '.[].digest' "$work/classified.json" | sort -u > "$work/existing"
@@ -305,13 +307,18 @@ jobs:
               jq -r '.manifests[]?.digest' <<<"$m" >> "$work/protected"
               echo "$d" >> "$work/expanded"
             done
+            # sort -o reads all its input before it writes.
+            # shellcheck disable=SC2094
             sort -u -o "$work/expanded" "$work/expanded"
             # cosign's tag-addressed signatures and attestations of a kept digest.
+            # jq loads the --rawfile before the append starts.
+            # shellcheck disable=SC2094
             jq -r --rawfile p "$work/protected" '
               ($p | split("\n") | map(select(. != "") | sub(":"; "-"))) as $hex
               | .[] | select(.kind == "cosign")
               | select(any(.tags[]; (split(".")[0]) as $t | $hex | index($t)))
               | .digest' "$work/classified.json" >> "$work/protected"
+            # shellcheck disable=SC2094
             sort -u -o "$work/protected" "$work/protected"
             [ "$(wc -l < "$work/protected")" -eq "$before" ] && break
           done
