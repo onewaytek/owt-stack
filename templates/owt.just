@@ -254,13 +254,26 @@ audit:
     done <<<"$locks"
     exit "$status"
 
-# The tests; arguments pass through (`just test --test worlds`). `test_threads` caps
-# the test threads (RUST_TEST_THREADS) where a suite's pools time out under more;
-# empty leaves the default, one per core.
+# The tests; arguments pass through (`just test --test worlds`). An app whose
+# package.json defines a `css:build` script has its stylesheet built first (`css`), for
+# the tests that read it (owt_test::css); `check` gets this through `test`. Without
+# node_modules it stops and says to run `npm ci`. `test_threads` caps the test threads
+# (RUST_TEST_THREADS) where a suite's pools time out under more; empty leaves the
+# default, one per core.
 #
-# The tests; arguments pass through.
+# The tests, the stylesheet built first where the app has one; arguments pass through.
 test *args:
-    {{ if test_threads == "" { "" } else { "RUST_TEST_THREADS=" + test_threads } }} cargo test --locked {{ args }}
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -f package.json ] && grep -Eq '"css:build"[[:space:]]*:' package.json; then
+        if [ ! -d node_modules ]; then
+            echo "just test: node_modules is missing; run npm ci first" >&2
+            exit 1
+        fi
+        {{ just_executable() }} css
+    fi
+    {{ if test_threads == "" { "" } else { "export RUST_TEST_THREADS=" + test_threads } }}
+    cargo test --locked {{ args }}
 
 # Regenerate .sqlx/ after changing a query.
 prepare:

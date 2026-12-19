@@ -18,7 +18,8 @@
 //!   gaps and folds made explicit and named policies: [`Resolved::for_entry`] for
 //!   typed times (refuses both, with a message naming the offsets),
 //!   [`Resolved::choose`] once a person picks, [`Resolved::compatible`] for computed
-//!   times.
+//!   times. A wall time `time` cannot represent is [`Resolved::OutOfRange`], never an
+//!   instant read as UTC.
 //! * [`Deadline`]: "due on" a date, overdue from the next local midnight.
 //! * [`Calendar`]: open weekdays minus closures; business-day counts and
 //!   arithmetic, and [`calendar::us_federal_holidays`] to seed closures.
@@ -148,7 +149,15 @@ pub fn range_bounds(from: Date, to_inclusive: Date, zone: &Zone) -> Range<Offset
 }
 
 fn day_start(date: Date, zone: &Zone) -> OffsetDateTime {
-    resolve(convert::midnight(date), zone).compatible()
+    // A day whose start is outside `time`'s range saturates to the end of the range
+    // the date is nearest, rather than reading the wall time as UTC.
+    resolve(convert::midnight(date), zone)
+        .compatible()
+        .unwrap_or(if date.year() < 0 {
+            PrimitiveDateTime::MIN.assume_utc()
+        } else {
+            PrimitiveDateTime::MAX.assume_utc()
+        })
 }
 
 /// What a wall-clock date and time names in a zone.
@@ -177,15 +186,24 @@ pub enum Resolved {
         /// The second occurrence, at the offset after the change.
         later: OffsetDateTime,
     },
+    /// The wall time names an instant that `time` cannot represent: a year beyond
+    /// ±9999, or a wall time within a zone's offset of either end of that range
+    /// (`9999-12-31 23:30` in America/Chicago is `10000-01-01 05:30` UTC). No instant
+    /// is given and none is guessed: the wall time is never read as UTC.
+    OutOfRange {
+        /// The wall time that was resolved.
+        wall: PrimitiveDateTime,
+    },
 }
 
 impl Resolved {
-    /// The instant if exactly one exists; `None` for a gap or a fold.
+    /// The instant if exactly one exists; `None` for a gap, a fold or a wall time out
+    /// of range.
     #[must_use]
     pub fn unique(self) -> Option<OffsetDateTime> {
         match self {
             Self::Unique(at) => Some(at),
-            Self::Gap { .. } | Self::Fold { .. } => None,
+            Self::Gap { .. } | Self::Fold { .. } | Self::OutOfRange { .. } => None,
         }
     }
 
@@ -205,7 +223,8 @@ impl Resolved {
     /// # Errors
     ///
     /// [`EntryError::Gap`] or [`EntryError::Fold`] when the wall time does not happen
-    /// exactly once in `zone`. `zone` must be the zone the time was resolved in; it
+    /// exactly once in `zone`; [`EntryError::OutOfRange`] when its instant is outside
+    /// `time`'s range (see [`Resolved::OutOfRange`]). `zone` must be the zone the time was resolved in; it
     /// supplies the abbreviations and the wall time for the message.
     pub fn for_entry(self, zone: &Zone) -> Result<OffsetDateTime, EntryError> {
         match self {
@@ -228,30 +247,39 @@ impl Resolved {
                 earlier_label: Label::at(zone, earlier),
                 later_label: Label::at(zone, later),
             }),
+            Self::OutOfRange { wall } => Err(EntryError::OutOfRange {
+                wall,
+                zone: zone.clone(),
+            }),
         }
     }
 
     /// The instant for an occurrence the person chose: the wall time itself when it
     /// happens once, the chosen one of a fold, and `None` for a gap (there is nothing
-    /// to choose; ask for another time).
+    /// to choose; ask for another time) or a wall time out of range.
     #[must_use]
     pub fn choose(self, occurrence: Occurrence) -> Option<OffsetDateTime> {
         match (self, occurrence) {
             (Self::Unique(at), _)
             | (Self::Fold { earlier: at, .. }, Occurrence::Earlier)
             | (Self::Fold { later: at, .. }, Occurrence::Later) => Some(at),
-            (Self::Gap { .. }, _) => None,
+            (Self::Gap { .. } | Self::OutOfRange { .. }, _) => None,
         }
     }
 
     /// The policy for a computed time (a day boundary, the next run of a local-time
-    /// job): never fails. A gap moves forward by its length (02:30 becomes 03:30); a
-    /// fold takes its first occurrence. This is jiff's and RFC 5545's "compatible"
-    /// choice, and Postgres's for a gap.
+    /// job): fails only for a wall time out of range. A gap moves forward by its length
+    /// (02:30 becomes 03:30); a fold takes its first occurrence. This is jiff's and
+    /// RFC 5545's "compatible" choice, and Postgres's for a gap.
+    ///
+    /// `None` only for [`Resolved::OutOfRange`], where no instant exists to choose.
     #[must_use]
-    pub fn compatible(self) -> OffsetDateTime {
+    pub fn compatible(self) -> Option<OffsetDateTime> {
         match self {
-            Self::Unique(at) | Self::Gap { later: at, .. } | Self::Fold { earlier: at, .. } => at,
+            Self::Unique(at) | Self::Gap { later: at, .. } | Self::Fold { earlier: at, .. } => {
+                Some(at)
+            }
+            Self::OutOfRange { .. } => None,
         }
     }
 }
@@ -352,33 +380,45 @@ pub enum EntryError {
         /// The zone's abbreviation and offset at the second occurrence.
         later_label: Label,
     },
+    /// The time's instant is outside the range `time` represents (years ±9999).
+    #[error(
+        "{} in {zone} is outside the supported range of dates (years -9999 to 9999)",
+        Wall(*wall)
+    )]
+    OutOfRange {
+        /// The wall time entered.
+        wall: PrimitiveDateTime,
+        /// The zone it was read in.
+        zone: Zone,
+    },
 }
 
 /// What wall-clock time `local` names in `zone`; see [`Resolved`] for the gap and
 /// fold cases and the two policies.
+///
+/// A wall time whose instant `time` cannot represent (a year beyond ±9999, or within a
+/// zone's offset of either end of that range) is [`Resolved::OutOfRange`], never an
+/// instant read as UTC.
 #[must_use]
 pub fn resolve(local: PrimitiveDateTime, zone: &Zone) -> Resolved {
-    let read = |offset: jiff::tz::Offset| -> OffsetDateTime {
-        let utc = convert::utc_offset(offset);
+    let read = |offset: jiff::tz::Offset| -> Option<OffsetDateTime> {
         local
-            .assume_offset(utc)
+            .assume_offset(convert::utc_offset(offset))
             .checked_to_offset(UtcOffset::UTC)
-            .unwrap_or_else(|| local.assume_utc())
     };
     let Some(civil) = convert::civil(local) else {
-        return Resolved::Unique(read(jiff::tz::Offset::UTC));
+        return Resolved::OutOfRange { wall: local };
     };
-    match zone.tz().to_ambiguous_timestamp(civil).offset() {
-        AmbiguousOffset::Unambiguous { offset } => Resolved::Unique(read(offset)),
-        AmbiguousOffset::Gap { before, after } => Resolved::Gap {
-            earlier: read(after),
-            later: read(before),
-        },
-        AmbiguousOffset::Fold { before, after } => Resolved::Fold {
-            earlier: read(before),
-            later: read(after),
-        },
-    }
+    let resolved = match zone.tz().to_ambiguous_timestamp(civil).offset() {
+        AmbiguousOffset::Unambiguous { offset } => read(offset).map(Resolved::Unique),
+        AmbiguousOffset::Gap { before, after } => read(after)
+            .zip(read(before))
+            .map(|(earlier, later)| Resolved::Gap { earlier, later }),
+        AmbiguousOffset::Fold { before, after } => read(before)
+            .zip(read(after))
+            .map(|(earlier, later)| Resolved::Fold { earlier, later }),
+    };
+    resolved.unwrap_or(Resolved::OutOfRange { wall: local })
 }
 
 /// The week that contains `date`, as the seven civil dates from the last
@@ -516,7 +556,12 @@ mod tests {
             None
         );
         assert_eq!(
-            local_date_time(resolve(datetime!(2027-03-14 02:30), &z).compatible(), &z),
+            local_date_time(
+                resolve(datetime!(2027-03-14 02:30), &z)
+                    .compatible()
+                    .unwrap(),
+                &z
+            ),
             datetime!(2027-03-14 03:30)
         );
         let fold = resolve(datetime!(2027-11-07 01:30), &z);
@@ -553,7 +598,7 @@ mod tests {
             fold.choose(Occurrence::Later),
             Some(datetime!(2027-11-07 07:30 UTC))
         );
-        assert_eq!(fold.compatible(), earlier);
+        assert_eq!(fold.compatible(), Some(earlier));
         let plain = resolve(datetime!(2027-07-04 15:00), &z);
         assert_eq!(plain.for_entry(&z), Ok(datetime!(2027-07-04 20:00 UTC)));
         assert_eq!(plain.choose(Occurrence::Later), plain.unique());
@@ -562,6 +607,52 @@ mod tests {
             resolve(datetime!(2027-07-04 15:00), &z).unique(),
             Some(datetime!(2027-07-04 20:00 UTC))
         );
+    }
+
+    #[test]
+    fn a_wall_time_past_the_high_end_is_out_of_range_not_utc() {
+        // 9999-12-31 23:30 in Chicago is 10000-01-01 05:30 UTC, past `time`'s range.
+        let z = chicago();
+        let wall = datetime!(9999-12-31 23:30);
+        let resolved = resolve(wall, &z);
+        assert_eq!(resolved, Resolved::OutOfRange { wall });
+        assert_eq!(resolved.unique(), None);
+        assert_eq!(resolved.compatible(), None);
+        assert_eq!(resolved.choose(Occurrence::Earlier), None);
+        assert_eq!(resolved.choose(Occurrence::Later), None);
+        let err = resolved.for_entry(&z).unwrap_err();
+        assert!(matches!(err, EntryError::OutOfRange { wall: w, .. } if w == wall));
+        // Six hours earlier still fits.
+        assert_eq!(
+            resolve(datetime!(9999-12-31 17:30), &z).unique(),
+            Some(datetime!(9999-12-31 23:30 UTC))
+        );
+    }
+
+    #[test]
+    fn a_wall_time_before_the_low_end_is_out_of_range_not_utc() {
+        // Tokyo is ahead of UTC (+09:18:59 before 1888): the start of year -9999 there
+        // is before `time`'s first instant.
+        let tokyo = Zone::parse("Asia/Tokyo").unwrap();
+        let wall = datetime!(-9999-01-01 00:30);
+        assert_eq!(resolve(wall, &tokyo), Resolved::OutOfRange { wall });
+        assert!(matches!(
+            resolve(wall, &tokyo).for_entry(&tokyo),
+            Err(EntryError::OutOfRange { .. })
+        ));
+        // The same wall time in a zone behind UTC is an ordinary instant.
+        let behind = resolve(wall, &chicago()).unique().unwrap();
+        assert!(behind > PrimitiveDateTime::MIN.assume_utc());
+    }
+
+    #[test]
+    fn day_bounds_saturate_at_the_ends_of_the_range() {
+        let tokyo = Zone::parse("Asia/Tokyo").unwrap();
+        let first = day_bounds(date!(-9999 - 01 - 01), &tokyo);
+        assert_eq!(first.start, PrimitiveDateTime::MIN.assume_utc());
+        let last = day_bounds(date!(9999 - 12 - 31), &chicago());
+        assert_eq!(last.start, datetime!(9999-12-31 06:00 UTC));
+        assert_eq!(last.end, PrimitiveDateTime::MAX.assume_utc());
     }
 
     #[test]
