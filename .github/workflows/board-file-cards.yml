@@ -1,0 +1,152 @@
+name: Board file cards
+
+# Reusable: files cards on a kanban board over its MCP endpoint, from a job on main
+# (a release, a red run, a Renovate major). Called from the app's own workflow:
+#
+#   jobs:
+#     file:
+#       uses: onewaytek/owt-stack/.github/workflows/board-file-cards.yml@<commit>  # vX.Y.Z
+#       with:
+#         audience: myboard
+#         stage_id: 12
+#         cards: '[{"title": "adopt myapp v1.2.3", "description": "...", "fields": {}}]'
+#         dedupe_key: "adopt myapp v1.2.3"
+#
+# The board is the one at the repository variables BOARD_URL (its origin, such as
+# https://board.example) and BOARD_CA (the PEM of the CA that signed it, when it is
+# not a public one). It is on a private network, so this runs on the ARC scale set
+# (override with the RUNS_ON variable, as rust-ci.yml does). The job asks GitHub for an
+# OIDC token for `audience` and presents it as the Bearer credential; the board
+# recognises the caller by the token's subject, which is
+# `repo:<owner>/<repo>:ref:refs/heads/main`. So the step refuses to run from any other
+# ref: a pull request, a tag or another branch would enrol a different, unapproved
+# subject. Call it from the job that runs on the push to main, never from a
+# `release: published` event, whose ref is the tag.
+#
+# This repository is public and the inputs are the caller's: the step logs only card
+# ids and counts, never a title, a body or a reply, and masks the token.
+
+on:
+  workflow_call:
+    inputs:
+      audience:
+        description: The OIDC audience the board expects. The caller names it; no default.
+        required: true
+        type: string
+      stage_id:
+        description: The board stage every card is created in.
+        required: true
+        type: number
+      cards:
+        description: 'A JSON array of {"title", "description", "fields"} objects (title required).'
+        required: true
+        type: string
+      depends_on:
+        description: A card id each new card should wait on. Empty for none.
+        required: false
+        type: string
+        default: ''
+      dedupe_key:
+        description: >-
+          Skip the call when a card that is not archived has this text in its title
+          (case-insensitively). Empty to always create.
+        required: false
+        type: string
+        default: ''
+
+permissions: {}
+
+jobs:
+  file:
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '"arc-openshift-k8s"') }}
+    permissions:
+      id-token: write
+    steps:
+      - name: File the cards
+        env:
+          BOARD_URL: ${{ vars.BOARD_URL }}
+          BOARD_CA: ${{ vars.BOARD_CA }}
+          AUDIENCE: ${{ inputs.audience }}
+          STAGE_ID: ${{ inputs.stage_id }}
+          CARDS: ${{ inputs.cards }}
+          DEPENDS_ON: ${{ inputs.depends_on }}
+          DEDUPE_KEY: ${{ inputs.dedupe_key }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "refusing to run on a ref other than refs/heads/main: call this from the push to main" >&2
+            exit 1
+          fi
+          [ -n "${BOARD_URL:-}" ] || { echo "the BOARD_URL repository variable is not set" >&2; exit 1; }
+          [ -n "$AUDIENCE" ] || { echo "audience is empty" >&2; exit 1; }
+          [[ "$STAGE_ID" =~ ^[0-9]+$ ]] || { echo "stage_id is not a number" >&2; exit 1; }
+          [ -z "$DEPENDS_ON" ] || [[ "$DEPENDS_ON" =~ ^[0-9]+$ ]] || { echo "depends_on is not a card id" >&2; exit 1; }
+          jq -e 'type == "array" and length > 0 and all(.[]; (.title | type) == "string" and (.title | length) > 0)' \
+            <<<"$CARDS" >/dev/null || { echo "cards is not a non-empty JSON array of objects with a title" >&2; exit 1; }
+          url=${BOARD_URL%/}
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          cafile=()
+          if [ -n "${BOARD_CA:-}" ]; then
+            printf '%s\n' "$BOARD_CA" >"$dir/ca.pem"
+            cafile=(--cacert "$dir/ca.pem")
+          fi
+
+          # The OIDC token, masked before anything can print it.
+          if [ -n "${BOARD_TOKEN:-}" ]; then
+            token=$BOARD_TOKEN
+          else
+            : "${ACTIONS_ID_TOKEN_REQUEST_URL:?the job lacks permissions: id-token: write}"
+            token=$(curl -sS --fail -H @<(printf 'authorization: Bearer %s\n' "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?}") \
+              --get --data-urlencode "audience=$AUDIENCE" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -r '.value // empty')
+          fi
+          [ -n "$token" ] || { echo "no OIDC token" >&2; exit 1; }
+          echo "::add-mask::$token"
+
+          # One JSON-RPC call; the reply is kept in $dir and never printed. The header
+          # goes through a pipe: the token is on no command line.
+          n=0
+          rpc() {
+            n=$((n + 1))
+            local code
+            code=$(curl -sS "${cafile[@]}" -o "$dir/reply" -w '%{http_code}' \
+              -H @<(printf 'authorization: Bearer %s\n' "$token") \
+              -H 'content-type: application/json' -H 'accept: application/json' \
+              -d "$1" "$url/mcp") || { echo "request $n to the board failed" >&2; exit 1; }
+            [ "$code" = 200 ] || [ "$code" = 202 ] || { echo "request $n: HTTP $code" >&2; exit 1; }
+          }
+          # A tool call; its text is left in $dir/text. A refusal fails the step.
+          tool() {
+            rpc "$(jq -nc --arg t "$1" --argjson a "$2" \
+              '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:$t,arguments:$a}}')"
+            jq -e '.error == null and .result.isError != true' "$dir/reply" >/dev/null \
+              || { echo "the board refused $1 (see the Agents page: the agent needs the tool)" >&2; exit 1; }
+            jq -r '.result.content[0].text' "$dir/reply" >"$dir/text"
+          }
+
+          rpc '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"board-file-cards","version":"1"}}}'
+          jq -e '.error == null' "$dir/reply" >/dev/null || { echo "initialize refused" >&2; exit 1; }
+          rpc '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+
+          if [ -n "$DEDUPE_KEY" ]; then
+            tool find_cards "$(jq -nc --arg q "$DEDUPE_KEY" '{query: $q}')"
+            hits=$(jq -r --arg k "$DEDUPE_KEY" \
+              '[.[] | select((.archived | not) and (.title | ascii_downcase | contains($k | ascii_downcase)))] | length' "$dir/text")
+            if [ "$hits" -gt 0 ]; then
+              echo "a card for the dedupe key exists ($hits): nothing filed"
+              exit 0
+            fi
+          fi
+
+          tool create_cards "$(jq -nc --argjson s "$STAGE_ID" --argjson c "$CARDS" '{stage_id: $s, cards: $c}')"
+          ids=$(jq -r '[.. | objects | select(has("id") and (.id | type) == "number") | .id | tostring] | unique | join(" ")' "$dir/text")
+          [ -n "$ids" ] || { echo "the board created cards but named no id" >&2; exit 1; }
+          echo "filed $(wc -w <<<"$ids") card(s): $ids"
+          if [ -n "$DEPENDS_ON" ]; then
+            for id in $ids; do
+              tool add_dependency "$(jq -nc --argjson c "$id" --argjson d "$DEPENDS_ON" '{card_id: $c, depends_on_id: $d}')"
+            done
+            echo "each now waits on card $DEPENDS_ON"
+          fi
