@@ -1,6 +1,6 @@
 {{- /*
 The app: its Deployment, Service and Route (templates/openshift/app.yaml's). The
-image is pinned by digest, which deploy-pin writes into the deployments repository;
+image is pinned by digest, which pin-releases writes into the deployments repository;
 a new digest there is the rollout. The migrate init container runs the migrations as
 the schema's owner, the app serves as the runtime role, and both read the app's
 environment from <name>-env.

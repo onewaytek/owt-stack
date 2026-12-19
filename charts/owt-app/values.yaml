@@ -12,8 +12,8 @@ name: ""
 namespace: ""
 
 # The image, pinned by digest: the app container, the migrate init container and
-# every job run `<repository>@<digest>`. CI's deploy-pin writes this block into the
-# deployments repository's image.yaml; `version` is the release it names, and nothing
+# every job run `<repository>@<digest>`. The deployments repository's pin-releases writes
+# this block into its image.yaml; `version` is the release it names, and nothing
 # renders it.
 image:
   repository: ""   # IMAGE (ghcr.io/onewaytek/myapp)

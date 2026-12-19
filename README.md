@@ -33,7 +33,7 @@ Outside the crates:
 | `.github/workflows/promote-rc.yml` | reusable rc channel: merge a PR (or `main`) into `rc` and start its prerelease, or into `rc-candidate` for checking first |
 | `.github/workflows/publish-rc.yml` | reusable: move `rc` to a checked `rc-candidate` and start its prerelease |
 | `.github/workflows/requeue-rc.yml` | reusable: re-run a PR's promotion that was cancelled while waiting or refused because `rc` moved |
-| `.github/workflows/deploy-pin.yml` | reusable: pin a released image's digest in the deployments repository through a pull request, which merges itself for rc environments and waits for the owner for production ("Deploying with GitOps") |
+| `.github/workflows/pin-releases.yml` | reusable, called on a schedule by the deployments repository: pin the newest verified release of each app in ghcr through a pull request, which merges itself for rc environments and waits for the owner for production ("Deploying with GitOps") |
 | `.github/workflows/actions-cleanup.yml` | reusable: delete the `image-layer` artifacts of an app's completed image runs, so they stop counting against the Actions storage ("Actions storage") |
 | `.github/workflows/ghcr-prune.yml` | reusable, a dry run unless told to delete: remove the app's untagged ghcr versions and all but its newest rc versions, never a release, a floating tag or a digest the deployments repository pins ("Actions storage") |
 | `renovate/default.json` | the Renovate preset an app extends: `fix(deps)` pull requests to `main` for its crates, npm packages and owt-stack release pins, a monthly `ci(deps)` one for its action pins, and the base images below ("Dependency updates") |
@@ -7030,12 +7030,11 @@ change and nowhere else; none of these trades away a check before anything deplo
 - **`IMAGE_BUILDS=off` pauses image builds** (a repository variable; the `image` jobs
   of `release.yml` and `image-check.yml` test it) while Actions storage is full, when
   each build would fail at its quota probe anyway. A release still tags its version,
-  with no image, so no image tag moves and nothing deploys it: the `deploy` job
-  (`deploy-pin.yml`) needs `image` and is skipped with it, so keep that job's `if:` free
-  of `always()` and `!cancelled()` (`deploy-pin.yml` refuses an empty digest even then).
-  Once the variable is cleared, rebuild a version that should run with the app's
-  `image.yml` dispatch (above), which pins nothing: the next release's `deploy` job
-  pins, or a person does. Clear it before relying on a release again.
+  with no image, so no image tag moves and nothing deploys it: the deployments
+  repository's `pin-releases.yml` finds no tag to pin. Once the variable is cleared,
+  rebuild a version that should run with the app's `image.yml` dispatch (above): its
+  tag is in ghcr, and the next scheduled `pin-releases` run pins it. Clear the variable
+  before relying on a release again.
 
 An app moving to these callers changes: `pr.yml` (`labeled` in the types, the `if:` and
 `concurrency:` on `ci`, the `concurrency:` on `commits`, the `code` test in `rc`'s
@@ -8278,54 +8277,79 @@ To go back, delete the Application without its finalizer (the objects stay), del
 the ExternalSecrets (adopted Secrets stay), and run `deploy/openshift/apply.sh --apply`
 again, which restores the ImageStream and the trigger.
 
-**Rollout: `deploy-pin.yml`.** The release workflow's last job pins the image it
-pushed in the deployments repository, and Argo CD syncs the commit:
+**Rollout: `pin-releases.yml`.** The deployments repository pulls: a scheduled workflow
+there calls the reusable one, which finds the releases the apps pushed to ghcr and opens
+the pull requests that pin them; Argo CD syncs the merged commit. No app repository holds
+a credential for the deployments repository, and no GitHub App is involved: the job runs
+with the deployments repository's own `GITHUB_TOKEN`.
 
 ```yaml
-  deploy:
-    needs: [release, image]
-    if: needs.release.outputs.version != ''
-    permissions: {contents: read}
-    uses: onewaytek/owt-stack/.github/workflows/deploy-pin.yml@<commit>  # vX.Y.Z
+# .github/workflows/pin-releases.yml in the deployments repository
+name: Pin releases
+on:
+  schedule: [{cron: "*/15 * * * *"}]
+  workflow_dispatch:
+permissions: {}
+jobs:
+  pin:
+    permissions:
+      contents: write
+      pull-requests: write
+      packages: read
+      actions: write
+    uses: onewaytek/owt-stack/.github/workflows/pin-releases.yml@<commit>  # vX.Y.Z
     with:
-      app: myapp
-      channel: ${{ needs.release.outputs.channel }}   # rc | stable
-      version: ${{ needs.release.outputs.version }}
-      digest: ${{ needs.image.outputs.digest }}
-    secrets:
-      DEPLOY_APP_CLIENT_ID: ${{ secrets.DEPLOY_APP_CLIENT_ID }}
-      DEPLOY_APP_KEY: ${{ secrets.DEPLOY_APP_KEY }}
+      validate-workflow: validate.yml
 ```
 
-It reads every `apps/*/*/target.yaml` in the deployments repository (`app`,
-`channel`, `promote`, and `variant` for a second build of the same app), rewrites the
-matching environments' `image.yaml` (`repository`, `digest`, `version`), and opens a
-pull request: one with auto-merge on for `promote: auto` environments, which merges
-once the deployments repository's checks pass, and one labelled `production` for
-`promote: pr` environments, whose merge by the owner is the release. It never pushes
-to the deployments repository's default branch, and it closes an older open pin of
-the same stream as superseded. It never pins backwards: a version that is semver-lower
-than the one the matching environments run, or than an open pin of the same stream (app,
-channel, variant and mode), is a notice that opens, pushes and closes nothing, so a rerun
-of an old release job or an older release's job that finishes last cannot roll an
-environment back or close the newer pin (`rc.10` outranks `rc.9`, a release outranks its
-rcs, and a variant's `-hsm` suffix is ignored). An environment's `image.version` is read
-with one leading `v` removed (a hand-written `v1.4.0` compares as `1.4.0`); any other value
-that is not `N.N.N` with an optional `-suffix` fails the job with an error naming the file
-and pins nothing, so a hand edit cannot switch the guard off. A rollback is a pull request
-written by hand in the deployments repository. A rerun (a retried release job) is idempotent: the
-same digest changes nothing and reuses the open pull request, another digest for the
-same version adds a commit to the bot's branch (never a force push), and a pin the
-base already holds opens nothing. No matching environment is a notice: an app can add
-the job before the deployments repository lists it.
+`org` (default: the deployments repository's owner) names the owner of the images,
+`ghcr.io/<org>/<app>`. `validate-workflow` is the deployments repository's own workflow
+file that runs the required checks; the pin job dispatches it on each pin branch (below),
+so it must accept `workflow_dispatch`.
 
-The token comes from a GitHub App (the `DEPLOY_APP_CLIENT_ID`, the App's client ID, and
-`DEPLOY_APP_KEY` secrets, an org secret limited to the app repositories) installed on the deployments
-repository alone with contents and pull-requests write; the job asks for nothing
-more. `variant` pins only environments whose target.yaml names the same variant, and
-its version must end in `-<variant>`: a second build published as tags of the same
-repository (`1.4.2-hsm`) reaches only the environments that run it. `repository`
-overrides `ghcr.io/onewaytek/<app>` for an image of its own.
+For every `apps/*/*/target.yaml` it reads `app`, `channel`, `promote`, `variant` (for a
+second build of the same app) and the environment's `image.yaml`, and lists the tags of
+`ghcr.io/<org>/<app>` through the registry API. The candidate is the highest semantic
+version of the environment's channel: `X.Y.Z` for `stable`, `X.Y.Z-rc.N` for `rc`, and
+the same with a `-hsm` suffix for a `variant: hsm` environment. Floating tags (`latest`,
+`rc`, `X.Y`, `X`) and test tags never count, and a prerelease never reaches a stable
+environment. Only a candidate higher than the `image.version` the environment holds is
+pinned, so a pin never goes backwards (`rc.10` outranks `rc.9`, a release outranks its
+rcs, and a variant's `-hsm` suffix is ignored); a rollback is a pull request written by
+hand. An `image.version` is read with one leading `v` removed; any other value that is
+not `N.N.N` with an optional `-suffix` fails the run with an error naming the file and
+pins nothing, so a hand edit cannot switch the guard off.
+
+Before it pins, it resolves the candidate's digest from the registry's manifest and
+verifies the image: `cosign verify`, keyless, the signer being a workflow of
+`<org>/<app>` on GitHub's OIDC issuer, which is how `image.yml` signs. An image that does
+not verify is a warning and nothing is pinned; the environment keeps what it runs. cosign
+is a release binary checked against its SHA-256.
+
+The pull requests are one per app, channel, variant and mode, each rewriting only the
+matching environments' `image.yaml` (`repository`, `digest`, `version`): `promote: auto`
+turns auto-merge (squash) on, so the pull request merges once the deployments
+repository's checks pass; `promote: pr` labels it `production` and waits for the owner,
+whose merge is the release (CODEOWNERS). It never pushes to the default branch, and it
+closes an older open pin of the same stream as superseded. A rerun is idempotent: the
+same digest changes nothing and leaves the open pull request, and any choice made on it,
+alone; another digest for the same version adds a commit to the pin branch (never a
+force push); a pin the base already holds opens nothing; and a pin whose pull request a
+person closed is not opened again. A package it cannot read, or an app no tag of which
+matches, is a warning or notice, not a failure.
+
+Pull requests opened with `GITHUB_TOKEN` start no workflows, so after each push it runs
+`gh workflow run <validate-workflow> --ref <pin branch>` and the required check reports
+on the pull request's head commit. The deployments repository's `validate-workflow` must
+therefore list `workflow_dispatch` in its `on:`.
+
+One-time setup: each app's ghcr package grants the deployments repository read access
+(the package's settings, "Manage Actions access", role Read). Without it the run warns
+for that app and pins nothing. An app is pinned once the deployments repository lists it
+(`apps/<app>/<env>/target.yaml`); there is nothing to add to the app's release workflow.
+`variant` pins only environments whose target.yaml names the same variant, and the
+image's tag must end in `-<variant>`: a second build published as tags of the same
+repository (`1.4.2-hsm`) reaches only the environments that run it.
 
 **Base images.** The app pins its runtime base by digest in both places it is named,
 the Dockerfile's `FROM` and release.yml's `base-image:` input, with the tag kept for
