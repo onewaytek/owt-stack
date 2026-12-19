@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.19.0](https://github.com/onewaytek/owt-stack/compare/v0.18.0...v0.19.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **time:** `Resolved` has a new variant `OutOfRange`, `EntryError` has a new variant `OutOfRange`, and `Resolved::compatible` returns `Option<OffsetDateTime>` (`None` only out of range). An app matching on either enum adds the arm, and one calling `compatible()` handles the `None`.
+
+### Features
+
+* **templates:** build the stylesheet before the tests in owt.just test ([#457](https://github.com/onewaytek/owt-stack/issues/457)) ([83e0542](https://github.com/onewaytek/owt-stack/commit/83e05429962ccc4589a0f1f260ed87de07904fef))
+* **time:** report an out-of-range wall time instead of reading it as utc ([#456](https://github.com/onewaytek/owt-stack/issues/456)) ([91840ae](https://github.com/onewaytek/owt-stack/commit/91840ae17011d68fa0570f5e943c6b8bca685c8a))
+
+
+### Bug Fixes
+
+* **deploy:** warn and go on when pin-releases auto-merge is refused ([#458](https://github.com/onewaytek/owt-stack/issues/458)) ([0723bff](https://github.com/onewaytek/owt-stack/commit/0723bffb2e8926079d3c146a98193000ef39487d))
+
 ## [0.18.0](https://github.com/onewaytek/owt-stack/compare/v0.17.3...v0.18.0) (2026-12-19)
 
 
