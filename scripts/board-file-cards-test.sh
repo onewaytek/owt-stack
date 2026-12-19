@@ -5,7 +5,8 @@
 # archived card or another title does not), dependencies, the refusal outside
 # refs/heads/main, a refusal by the board, the token asked of GitHub for the audience and
 # masked, and that no token, title or body is ever printed.
-# `just templates` runs it; it needs bash 4 and Node 18.
+# `just templates` runs it; it needs bash 4 and Node 18
+# (the runner's own, when the job's container has none).
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -13,6 +14,13 @@ wf="$here/../.github/workflows/board-file-cards.yml"
 work=$(mktemp -d)
 trap '[ -z "${SRV:-}" ] || kill "$SRV" 2>/dev/null || true; [ -n "${KEEP:-}" ] || rm -rf "$work"' EXIT
 fails=0
+# The Actions runner's own Node: /__e in a job container, externals/ on the host. The first
+# that runs: /__e holds an Alpine build beside the glibc one.
+node=
+for n in "$(command -v node || true)" /__e/node*/bin/node /home/runner/externals/node*/bin/node; do
+  if [ -x "$n" ] && "$n" --version >/dev/null 2>&1; then node=$n; break; fi
+done
+[ -n "$node" ] || { echo "no Node to run the stand-in with" >&2; exit 1; }
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: want '$3', got '$2'"; fails=$((fails + 1)); fi; }
 
 # The step's `run: |` script, dedented.
@@ -53,7 +61,7 @@ JS
 start() { # start the stand-in with $1 as FIND and $2 as REFUSE
   [ -z "${SRV:-}" ] || kill "$SRV" 2>/dev/null || true
   : >"$work/log"; rm -f "$work/port"
-  LOG="$work/log" PORT_FILE="$work/port" FIND="${1:-[]}" REFUSE="${2:-}" node "$work/stub.mjs" &
+  LOG="$work/log" PORT_FILE="$work/port" FIND="${1:-[]}" REFUSE="${2:-}" "$node" "$work/stub.mjs" &
   SRV=$!
   for _ in $(seq 100); do [ -s "$work/port" ] && break; sleep 0.1; done
   [ -s "$work/port" ] || { echo "the stand-in did not start" >&2; exit 1; }
