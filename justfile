@@ -146,6 +146,7 @@ toolchain:
 ci-config:
     diff -u commitlint.config.mjs <(sed -n "/<<'JS'$/,/^ *JS$/p" .github/workflows/conventional-commits.yml | sed '1d;$d' | sed 's/^          //')
     bash scripts/renovate-test.sh
+    bash scripts/timeouts-test.sh
     diff -u .githooks/pre-push templates/githooks/pre-push
     diff -u rust-toolchain.toml templates/rust-toolchain.toml
     diff -u .cargo/audit.toml templates/owt-audit.toml

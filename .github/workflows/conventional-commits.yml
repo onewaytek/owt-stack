@@ -60,6 +60,10 @@ on:
 permissions: {}
 
 jobs:
+  # Every job sets timeout-minutes: a hung job holds a runner of a small self-hosted pool,
+  # and every other repository's CI queues behind it, for GitHub's default of 360 minutes.
+  # Setup steps (toolchain, node, tool installs, caches) set 10 so a stalled download fails
+  # in minutes. About three times the longest successful run, at least 10.
   # The title and the commits in one job, so one runner pod: the title step runs first
   # and before the checkout, and a failed title still lets the commit lint run, so one
   # run reports both. The outputs say which passed, so a caller can let a promotion wait
@@ -68,6 +72,7 @@ jobs:
     # A fork's pull request (or no pull request at all), and any repository outside
     # the organization that owns the scale set, runs GitHub-hosted.
     runs-on: ${{ fromJSON(github.repository_owner == 'onewaytek' && github.event.pull_request.head.repo.full_name == github.repository && (vars.RUNS_ON || '"arc-openshift-k8s"') || '"ubuntu-latest"') }}
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
@@ -91,6 +96,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        timeout-minutes: 10
         with:
           node-version: "24"
       # The configuration: the repository's own where it has one, else the rules
