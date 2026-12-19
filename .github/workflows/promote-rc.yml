@@ -184,6 +184,10 @@ permissions:
   contents: read
 
 jobs:
+  # Every job sets timeout-minutes: a hung job holds a runner of a small self-hosted pool,
+  # and every other repository's CI queues behind it, for GitHub's default of 360 minutes.
+  # Setup steps (toolchain, node, tool installs, caches) set 10 so a stalled download fails
+  # in minutes. About three times the longest successful run, at least 10.
   promote:
     # A fork's branch can't be fetched from here, and its code is not ours to promote:
     # the merge goes into rc unreviewed.
@@ -192,6 +196,7 @@ jobs:
       && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
       || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     runs-on: ${{ fromJSON(vars.RUNS_ON || '"arc-openshift-k8s"') }}
+    timeout-minutes: 10
     permissions:
       contents: write
       actions: write

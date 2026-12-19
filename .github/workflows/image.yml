@@ -215,6 +215,13 @@ on:
           `ignore:` rules waive a finding by id, package or fix state; empty for none.
         type: string
         default: ""
+      timeout-minutes:
+        description: >-
+          Minutes the `build` and `docker` jobs may run before it is cancelled (default 30, about three times
+          the longest successful compile seen). Raise it for an app whose build takes
+          longer; a hung job holds a runner of a small self-hosted pool until then.
+        type: number
+        default: 30
     secrets:
       SCCACHE_REDIS_PASSWORD:
         description: "As in rust-ci.yml; passed by name, never with `secrets: inherit`."
@@ -239,12 +246,17 @@ env:
   COSIGN_SHA256: c956e5dfcac53d52bcf058360d579472f0c1d2d9b69f55209e256fe7783f4c74
 
 jobs:
+  # Every job sets timeout-minutes: a hung job holds a runner of a small self-hosted pool,
+  # and every other repository's CI queues behind it, for GitHub's default of 360 minutes.
+  # Setup steps (toolchain, node, tool installs, caches) set 10 so a stalled download fails
+  # in minutes. About three times the longest successful run, at least 10.
   build:
     if: >-
       ${{ inputs.builder == 'crane' && github.repository_owner == 'onewaytek'
       && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
       || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     runs-on: ${{ fromJSON(vars.RUNS_ON || '"arc-openshift-k8s"') }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     container: ${{ inputs.container }}
     permissions:
       contents: read
@@ -286,6 +298,7 @@ jobs:
           ref: refs/tags/v${{ env.VERSION }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        timeout-minutes: 10
         if: ${{ inputs.assets-script != '' }}
         with:
           node-version: ${{ inputs.node-version-file == '' && inputs.node-version || '' }}
@@ -335,6 +348,7 @@ jobs:
             echo "No sccache-redis endpoint or no SCCACHE_REDIS_PASSWORD secret: compiling without sccache"
           fi
       - name: Install sccache
+        timeout-minutes: 10
         if: ${{ steps.sccache.outputs.enabled == 'true' }}
         uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
         with:
@@ -504,6 +518,7 @@ jobs:
   scan:
     needs: build
     runs-on: ${{ fromJSON(vars.RUNS_ON || '"arc-openshift-k8s"') }}
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
@@ -519,6 +534,7 @@ jobs:
           name: image-layer
           path: ${{ runner.temp }}/image-layer
       - name: Install crane
+        timeout-minutes: 10
         shell: bash
         run: |
           set -euo pipefail
@@ -702,6 +718,7 @@ jobs:
   push:
     needs: [build, scan]
     runs-on: ${{ fromJSON(vars.RUNS_ON || '"arc-openshift-k8s"') }}
+    timeout-minutes: 10
     permissions:
       contents: read
       packages: write
@@ -787,6 +804,7 @@ jobs:
           name: image-layer
           path: ${{ runner.temp }}/image-layer
       - name: Install crane
+        timeout-minutes: 10
         shell: bash
         run: |
           set -euo pipefail
@@ -885,6 +903,7 @@ jobs:
       || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
     # Never the scale set: this may be a fork's event.
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions: {}
     steps:
       - name: Nothing is built
@@ -902,6 +921,7 @@ jobs:
       || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     # BuildKit needs a Docker daemon, which the ARC runners do not have.
     runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
       packages: write
@@ -985,8 +1005,10 @@ jobs:
           printf 'tag %s\n' "${tags[@]}"
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        timeout-minutes: 10
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        timeout-minutes: 10
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -1073,6 +1095,7 @@ jobs:
       && (needs.push.result == 'success' || needs.docker.result == 'success') }}
     needs: [push, docker]
     runs-on: ${{ fromJSON(vars.RUNS_ON || '"arc-openshift-k8s"') }}
+    timeout-minutes: 10
     permissions:
       packages: write
       id-token: write
@@ -1080,6 +1103,7 @@ jobs:
       DIGEST: ${{ needs.push.outputs.digest || needs.docker.outputs.digest }}
     steps:
       - name: Install cosign
+        timeout-minutes: 10
         shell: bash
         run: |
           set -euo pipefail

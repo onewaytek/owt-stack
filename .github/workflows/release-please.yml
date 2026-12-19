@@ -21,12 +21,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Every job sets timeout-minutes: a hung job holds a runner of a small self-hosted pool,
+  # and every other repository's CI queues behind it, for GitHub's default of 360 minutes.
+  # Setup steps (toolchain, node, tool installs, caches) set 10 so a stalled download fails
+  # in minutes. About three times the longest successful run, at least 10.
   release-please:
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
     # This repository is public, so its minutes are free: GitHub-hosted.
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
       pull-requests: write
@@ -55,5 +60,6 @@ jobs:
       audience: ${{ vars.BOARD_AUDIENCE }}
       stage_id: ${{ matrix.app.stage_id }}
       dedupe_key: ${{ format('adopt owt-stack {0} for {1}', needs.release-please.outputs.tag_name, matrix.app.name) }}
+      # A block scalar: the value holds `: `, which ends a plain YAML scalar.
       cards: >-
         ${{ format('[{{"title": {0}, "description": {1}}}]', toJSON(format('adopt owt-stack {0} for {1}', needs.release-please.outputs.tag_name, matrix.app.name)), toJSON(format('owt-stack {0} is released: read its upgrade notes at the release page and adopt it.', needs.release-please.outputs.tag_name))) }}

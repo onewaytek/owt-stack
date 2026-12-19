@@ -6489,6 +6489,20 @@ judgement `RUNS_ON` makes), and keep a public repository, whose pull requests an
 can open, on GitHub-hosted runners with `sccache-redis: ""`. `image.yml` takes the
 same secret and `sccache-redis` input for its release build.
 
+**Job time limits.** Every job in these workflows sets `timeout-minutes`, so a hung
+job (a stalled `setup-node` download, say) is cancelled instead of holding a runner of
+a small self-hosted pool for GitHub's 360 minutes while every other repository's CI
+queues behind it. The setup steps (toolchains, node, tool installs, cache restores)
+carry their own limit of 10 minutes, so a stalled download fails in minutes. The jobs
+that compile (`rust` in `rust-ci.yml`, `build` and `docker` in `image.yml` and
+`image-check.yml`) take a `timeout-minutes` input, default 30; an app whose build runs
+longer passes more, to `image-check.yml` as well as `image.yml`:
+
+```yaml
+    with:
+      timeout-minutes: 60
+```
+
 **Dependabot and the cache.** A Dependabot pull request's run reads the repository's
 Dependabot secrets, not its Actions secrets, so it compiles uncached (5 to 10 minutes
 more per run) unless `SCCACHE_REDIS_PASSWORD` is set as a Dependabot secret too, under
