@@ -19,12 +19,12 @@ cp "$here/templates/owt.just" "$work/app/owt.just"
 echo "import 'owt.just'" >"$work/app/justfile"
 {
     cat "$here/templates/owt-audit.toml"
-    # An ignore with no crate named, whose crate (rsa) the lockfile reaches.
+    # An ignore with no crate named, whose crate (crypto-bigint) the lockfile reaches.
     printf '[extra]\nx = [\n    "RUSTSEC-2099-0001",\n]\n'
 } >"$work/app/.cargo/owt-audit.toml"
 owt='source = "git+https://github.com/onewaytek/owt-stack?tag=v0.16.2#abc"'
 reg='source = "registry+https://github.com/rust-lang/crates.io-index"'
-# The app: owt-auth -> jsonwebtoken -> rsa, and the app itself -> chrono, an
+# The app: owt-auth -> jsonwebtoken -> crypto-bigint, and the app itself -> chrono, an
 # owt-stack-only advisory's crate reached only around owt-stack.
 cat >"$work/app/Cargo.lock" <<LOCK
 version = 4
@@ -47,7 +47,7 @@ name = "jsonwebtoken"
 version = "10.0.0"
 $reg
 dependencies = [
- "rsa 0.10.0-rc.19",
+ "crypto-bigint",
 ]
 
 [[package]]
@@ -59,8 +59,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "rsa"
-version = "0.10.0-rc.19"
+name = "crypto-bigint"
+version = "0.5.5"
 $reg
 LOCK
 # A second workspace with no owt-stack package.
@@ -71,18 +71,18 @@ version = 4
 name = "load"
 version = "0.1.0"
 dependencies = [
- "rsa",
+ "crypto-bigint",
 ]
 
 [[package]]
-name = "rsa"
-version = "0.9.0"
+name = "crypto-bigint"
+version = "0.5.0"
 $reg
 LOCK
 (cd "$work/app" && git init -q && git add -A)
 record="$work/record"
 (cd "$work/app" && PATH="$work/bin:$PATH" AUDIT_RECORD="$record" just audit >/dev/null)
-want="audit --deny warnings --file Cargo.lock --ignore RUSTSEC-2023-0071
+want="audit --deny warnings --file Cargo.lock --ignore RUSTSEC-2026-0387
 audit --deny warnings --file load/Cargo.lock"
 if [ "$(cat "$record")" != "$want" ]; then
     echo "owt-audit-test: expected cargo to get" >&2

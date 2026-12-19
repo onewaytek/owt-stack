@@ -10,9 +10,8 @@ publish.workspace = true
 [features]
 default = ["jwt"]
 # `jwt`: bearer-token verification against a JWKS. It brings jsonwebtoken and, through
-# its rust_crypto backend, `rsa` (RUSTSEC-2023-0071) and crypto-bigint 0.5
-# (RUSTSEC-2026-0387), both ignored in .cargo/audit.toml with why; the rest
-# of the crate (oauth's ID-token checks included) needs neither.
+# its rust_crypto backend, `rsa` (0.10, which carries no advisory); the rest of the
+# crate (oauth's ID-token checks included) does not need it.
 jwt = ["dep:jsonwebtoken"]
 # `redis`: a sign-in throttle whose counts live in Redis, so the budgets hold across
 # replicas (`throttle::shared`).

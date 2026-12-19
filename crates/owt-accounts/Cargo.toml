@@ -21,8 +21,8 @@ redis = ["owt-auth/redis"]
 # Passkeys (Web Authentication) as a second factor: `mfa::passkey::RelyingParty`,
 # `Mfa::passkeys`, the registration and challenge ceremonies, and the
 # `{base}/passkeys/add` and `{base}/passkey.js` routes of `MfaPages`. Builds
-# webauthn-rs, and through it a release-candidate `rsa` (RUSTSEC-2023-0071) and
-# serde_with's optional chrono (RUSTSEC-2026-0543). Off, the passkey tables are still
+# webauthn-rs, and through it serde_with's optional chrono (RUSTSEC-2026-0543). Off, the
+# passkey tables are still
 # migrated and counted, and an account's passkeys can still be listed, renamed and removed.
 passkeys = ["dep:webauthn-rs"]
 

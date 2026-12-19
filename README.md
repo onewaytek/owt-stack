@@ -103,8 +103,8 @@ owt-test = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.19.0" }
 `owt-accounts`' `test-util` (off by default, for `[dev-dependencies]`) gives the admin's
 view models an `example()` each, for an app's tests of its own templates, and
 `policies::agree_to_current` for fixtures (`owt-test` turns it on).
-`owt-auth`'s: `jwt` (default) for bearer-token verification, which brings `rsa` and an
-audit ignore (see "Authentication"); `redis` for a sign-in throttle counted in Redis, so
+`owt-auth`'s: `jwt` (default) for bearer-token verification, which brings `jsonwebtoken`
+and `rsa`; `redis` for a sign-in throttle counted in Redis, so
 its budgets hold across replicas (see "Authentication"). The TOTP, recovery-code and
 password-policy modules need no feature.
 
@@ -1581,35 +1581,17 @@ axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).a
 ```
 
 **`jwt` is a feature** of `owt-auth`, on by default. It brings `jsonwebtoken` and,
-through its RustCrypto backend, `rsa` and `crypto-bigint` 0.5, which carry
-RUSTSEC-2023-0071 (Marvin) and RUSTSEC-2026-0387 (timing variability) with no fixed
-release on their line, so the app's `cargo audit` fails until it ignores both.
-`oauth` needs neither: it reads the ID token the token endpoint answered over TLS and
+through its RustCrypto backend, `rsa` 0.10, which carries no advisory: an app that
+verifies bearer tokens needs no audit ignore on its account. `oauth` does not need the
+feature: it reads the ID token the token endpoint answered over TLS and
 checks its claims (OIDC Core 3.1.3.7), not its signature. An app that names `owt-auth`
-only for passwords, throttles or `oauth` turns the feature off:
+only for passwords, throttles or `oauth` still turns the feature off, to build less:
 
 <!-- x-release-please-start-version -->
 ```toml
 owt-auth = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.19.0", default-features = false }
 ```
 <!-- x-release-please-end -->
-
-An app that verifies bearer tokens keeps it, and says why the advisories do not apply
-in its `.cargo/audit.toml`:
-
-```toml
-[advisories]
-ignore = [
-    # rsa: Marvin, a timing side channel on private-key operations (decryption,
-    # signing); no fixed release. It arrives through owt-auth's `jwt` feature, which
-    # only verifies signatures, a public-key operation.
-    "RUSTSEC-2023-0071",
-    # crypto-bigint 0.5: secret-dependent branches in constant-time arithmetic. It
-    # arrives the same way (p256/p384), and verifying a signature computes on public
-    # values only.
-    "RUSTSEC-2026-0387",
-]
-```
 
 ### Anonymous forms
 
@@ -1865,8 +1847,8 @@ of its own) and the choice of flows (self-signup or not, which providers, whethe
 links are minted).
 
 It builds `owt-auth` without the `jwt` feature, so an app on it has neither
-`jsonwebtoken` nor `rsa`, and needs no audit ignore, unless the app turns `jwt` on
-itself (an `owt-auth` dependency with default features does; see above).
+`jsonwebtoken` nor `rsa` of its own, unless the app turns `jwt` on itself (an `owt-auth`
+dependency with default features does; see above).
 
 **Tables:** the library migrates its own tables. At every start, before the app's
 own migrator (its tables reference `accounts(id)`), the app awaits
@@ -2841,9 +2823,9 @@ owt-accounts = { git = "https://github.com/onewaytek/owt-stack", tag = "v0.19.0"
 <!-- x-release-please-end -->
 
 Without it `webauthn-rs` is neither built nor in the app's `Cargo.lock`, and with it
-go a release-candidate `rsa` (RUSTSEC-2023-0071, Marvin) and serde_with's optional
-`chrono` (RUSTSEC-2026-0543, unmaintained), so an app that offers no passkeys needs
-neither advisory in its `.cargo/audit.toml` on their account. The build without the
+go serde_with's optional `chrono` (RUSTSEC-2026-0543, unmaintained), so an app that
+offers no passkeys needs no such advisory in its `.cargo/audit.toml` on its
+account. The build without the
 feature is the build with it and no relying party: the passkey tables are migrated
 all the same (an app may turn the feature on later without a migration), the factor
 counts read them, the settings page still lists an account's passkeys for renaming and
