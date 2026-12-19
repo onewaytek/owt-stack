@@ -55,4 +55,6 @@ jobs:
       audience: ${{ vars.BOARD_AUDIENCE }}
       stage_id: ${{ matrix.app.stage_id }}
       dedupe_key: ${{ format('adopt owt-stack {0} for {1}', needs.release-please.outputs.tag_name, matrix.app.name) }}
-      cards: ${{ format('[{{"title": {0}, "description": {1}}}]', toJSON(format('adopt owt-stack {0} for {1}', needs.release-please.outputs.tag_name, matrix.app.name)), toJSON(format('owt-stack {0} is released: read its upgrade notes at the release page and adopt it.', needs.release-please.outputs.tag_name))) }}
+      # A block scalar: the value holds `: `, which ends a plain YAML scalar.
+      cards: >-
+        ${{ format('[{{"title": {0}, "description": {1}}}]', toJSON(format('adopt owt-stack {0} for {1}', needs.release-please.outputs.tag_name, matrix.app.name)), toJSON(format('owt-stack {0} is released: read its upgrade notes at the release page and adopt it.', needs.release-please.outputs.tag_name))) }}
