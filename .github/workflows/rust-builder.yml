@@ -1,0 +1,184 @@
+name: Rust builder
+
+# Builds images/rust-builder/Containerfile, the job container of the build jobs
+# (ghcr.io/onewaytek/owt-rust-builder): hi/rust:1 plus node, npm and sccache. The
+# Containerfile's last RUN is its smoke test, so a green build is a working image.
+#
+# - A pull request touching the image builds and scans it and pushes nothing.
+# - A push to main touching the image, the weekly schedule (the hi/* base images move
+#   under the same digests' tags) and a dispatch build it, scan it with grype under a
+#   temporary tag, and only then tag it `1` and `1.<run>` and sign it (cosign, keyless,
+#   by digest, with the SBOM attached) as image.yml does.
+#
+# BuildKit needs a Docker daemon, which the ARC runners lack, so the build job runs on a
+# GitHub-hosted runner, as image.yml's docker builder does; signing runs on ARC.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - images/rust-builder/**
+      - .github/workflows/rust-builder.yml
+  pull_request:
+    paths:
+      - images/rust-builder/**
+      - .github/workflows/rust-builder.yml
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: rust-builder-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # cosign's release binary for linux/amd64, checked against this SHA-256 before the
+  # attest job runs it (as in image.yml).
+  COSIGN_VERSION: "3.0.6"
+  COSIGN_SHA256: c956e5dfcac53d52bcf058360d579472f0c1d2d9b69f55209e256fe7783f4c74
+
+jobs:
+  build:
+    # A fork's pull request gets nothing.
+    if: >-
+      ${{ github.repository_owner == 'onewaytek'
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    env:
+      PUSH: ${{ github.event_name != 'pull_request' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: ${{ env.PUSH == 'true' }}
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Name the image
+        run: |
+          set -euo pipefail
+          # ghcr rejects uppercase paths; the image is owt-rust-builder beside owt-stack.
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          echo "REPO=ghcr.io/${owner}/owt-rust-builder" >> "$GITHUB_ENV"
+
+      # Pushed once, under a temporary tag nobody follows, and scanned by digest there.
+      # `1` and `1.<run>` are added to that digest only after the scan passes. A pull
+      # request loads the image into the daemon instead and scans it there.
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          context: images/rust-builder
+          file: images/rust-builder/Containerfile
+          push: ${{ env.PUSH == 'true' }}
+          load: ${{ env.PUSH != 'true' }}
+          platforms: linux/amd64
+          tags: ${{ env.PUSH == 'true' && format('{0}:scan-{1}-{2}', env.REPO, github.run_id, github.run_attempt) || 'owt-rust-builder:pr' }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Image reference
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [ "$PUSH" = true ]; then
+            [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no image digest ('$DIGEST')"; exit 1; }
+            echo "IMAGE=registry:${REPO}@${DIGEST}" >> "$GITHUB_ENV"
+          else
+            echo "IMAGE=docker:owt-rust-builder:pr" >> "$GITHUB_ENV"
+          fi
+
+      # As in image.yml: an explicit grype configuration, a database no more than 48
+      # hours old, no Actions cache. Fails on a fixable high or critical vulnerability.
+      # The configuration ignores npm's bundled tar, glob and minimatch, and only those
+      # (images/rust-builder/grype.yaml says why).
+      - name: Scan configuration
+        run: cp images/rust-builder/grype.yaml "$RUNNER_TEMP/grype.yaml"
+      - uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        env:
+          GRYPE_DB_VALIDATE_AGE: "true"
+          GRYPE_DB_MAX_ALLOWED_BUILT_AGE: 48h
+        with:
+          image: ${{ env.IMAGE }}
+          severity-cutoff: high
+          only-fixed: true
+          fail-build: true
+          output-format: table
+          config: ${{ runner.temp }}/grype.yaml
+
+      - name: Tag the scanned image
+        if: ${{ env.PUSH == 'true' }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create \
+            --tag "${REPO}:1" --tag "${REPO}:1.${GITHUB_RUN_NUMBER}" \
+            "${IMAGE#registry:}"
+          printf 'tagged %s:1 and %s:1.%s\n' "$REPO" "$REPO" "$GITHUB_RUN_NUMBER"
+
+  # The pushed digest: a keyless cosign signature and the syft SBOM as an attestation,
+  # as image.yml's attest job. Never a pull request: nothing was pushed.
+  attest:
+    needs: build
+    if: ${{ github.event_name != 'pull_request' }}
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '"arc-openshift-k8s"') }}
+    permissions:
+      packages: write
+      id-token: write
+    env:
+      DIGEST: ${{ needs.build.outputs.digest }}
+    steps:
+      - name: Install cosign
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/cosign"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/cosign" \
+            "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-amd64"
+          echo "${COSIGN_SHA256}  $dir/cosign" | sha256sum -c -
+          chmod 0755 "$dir/cosign"
+          echo "$dir" >> "$GITHUB_PATH"
+      - name: Log in to ghcr and name the image
+        env:
+          TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no image digest ('$DIGEST')"; exit 1; }
+          export DOCKER_CONFIG="$RUNNER_TEMP/registry-auth"
+          mkdir -p "$DOCKER_CONFIG"
+          printf '%s' "$TOKEN" | cosign login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          {
+            echo "DOCKER_CONFIG=${DOCKER_CONFIG}"
+            echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/owt-rust-builder@${DIGEST}"
+          } >> "$GITHUB_ENV"
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: registry:${{ env.IMAGE }}
+          format: spdx-json
+          output-file: ${{ runner.temp }}/sbom.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          dependency-snapshot: false
+      - name: Sign and attest
+        shell: bash
+        run: |
+          set -euo pipefail
+          cosign sign --yes "$IMAGE"
+          cosign attest --yes --type spdxjson --predicate "$RUNNER_TEMP/sbom.spdx.json" "$IMAGE"
+          rm -rf "$DOCKER_CONFIG"

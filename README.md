@@ -29,6 +29,7 @@ Outside the crates:
 | `.github/workflows/release.yml` | reusable releases from conventional commits: stable on `main`, prereleases on `rc`, optional version write-back and changelog |
 | `.github/workflows/image.yml` | reusable image build for a released tag, daemonless on ARC (or the Dockerfile, GitHub-hosted), pushed to ghcr with the channel's floating tags |
 | `.github/workflows/image-check.yml` | reusable, opt-in: the same image built and verified between releases (a dispatch, a weekly schedule, or a pull request), pushing nothing, for a caller that grants only `contents: read` |
+| `.github/workflows/rust-builder.yml` | builds and publishes `ghcr.io/onewaytek/owt-rust-builder`, the build jobs' container (`images/rust-builder/Containerfile`) |
 | `.github/workflows/promote-rc.yml` | reusable rc channel: merge a PR (or `main`) into `rc` and start its prerelease, or into `rc-candidate` for checking first |
 | `.github/workflows/publish-rc.yml` | reusable: move `rc` to a checked `rc-candidate` and start its prerelease |
 | `.github/workflows/requeue-rc.yml` | reusable: re-run a PR's promotion that was cancelled while waiting or refused because `rc` moved |
@@ -7218,6 +7219,25 @@ fully qualified, so a local `podman build` works without a registry prompt.
 first instruction, not root until a `USER` line, so a `RUN` in the runtime stage that
 needs root (a package install, a write outside `/app`) fails there. Do that work in an earlier
 stage and `COPY` the result in, with `--chown=65532:0` for what the app writes.
+
+**The builder image, `owt-rust-builder`.** The build jobs of `image.yml`, `image-check.yml`
+and `rust-ci.yml` run in a Rust job container. Red Hat's hardened Rust image
+(`registry.access.redhat.com/hi/rust:1`, whose rustc is `rust-toolchain.toml`'s channel)
+has no package manager, tar, curl, gzip or awk, and no hardened image ships them, so owt-stack
+builds its own on top of it: `images/rust-builder/Containerfile` adds node and npm (from
+`hi/nodejs:22`, the major of the workflows' `node-version` default) and sccache 0.18.0,
+nothing else, and runs as root like `hi/rust`, because GitHub job containers need it.
+Every `FROM` is pinned by digest; Renovate moves the `hi/*` digests with the other base
+images. `rust-builder.yml` builds it on a pull request touching the image (build, smoke
+test and grype, no push), and on a push to main, weekly and on dispatch publishes
+`ghcr.io/onewaytek/owt-rust-builder` with the tags `1` and `1.<run>`, after grype passes
+(a fixable high or critical vulnerability fails it; `images/rust-builder/grype.yaml` ignores
+only the tar, glob and minimatch that npm bundles under its own `node_modules`, until npm
+accepts tar 8, and the image never ships in an app), signed with cosign. The
+Containerfile's last `RUN` is the smoke test: it fails the build unless node and sccache
+resolve their libraries, node, npm, sccache, rustc and cargo answer `--version`, and git,
+cp, find, install, ln, stat and sha256sum are there. A job that needs tar, curl or awk
+cannot run in this container: move that step to the runner.
 
 **Checking the image between releases** (opt-in): the Dockerfile or the build
 inputs can break only in the image, and without a check that shows after a version is
