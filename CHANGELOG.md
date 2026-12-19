@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.20.0](https://github.com/onewaytek/owt-stack/compare/v0.19.1...v0.20.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **deps:** owt-runtime builds with metrics 0.25 and metrics-exporter-prometheus 0.19. An app depends on `metrics = "0.25"` (and `metrics-exporter-prometheus = "0.19"` where it names that crate) so its macros reach the recorder owt_runtime::metrics::install sets. A redirect target `next` with non-ASCII text is no longer accepted by
+
+### Features
+
+* **chart:** options for an app with its own deployment template ([#467](https://github.com/onewaytek/owt-stack/issues/467)) ([55db338](https://github.com/onewaytek/owt-stack/commit/55db33895866e293a085e305336364889f119d77))
+* **deps:** weekly update 2026-12-19 ([#463](https://github.com/onewaytek/owt-stack/issues/463)) ([dff284d](https://github.com/onewaytek/owt-stack/commit/dff284dfd9dcddadaaa8a83108182c2ca46ee978))
+
 ## [0.19.1](https://github.com/onewaytek/owt-stack/compare/v0.19.0...v0.19.1) (2026-12-19)
 
 

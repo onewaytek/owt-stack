@@ -1655,7 +1655,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "owt-auth"
-version = "0.19.1"
+version = "0.20.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1682,7 +1682,7 @@ dependencies = [
 
 [[package]]
 name = "owt-fuzz"
-version = "0.19.1"
+version = "0.20.0"
 dependencies = [
  "arbitrary",
  "axum",
@@ -1695,7 +1695,7 @@ dependencies = [
 
 [[package]]
 name = "owt-runtime"
-version = "0.19.1"
+version = "0.20.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1718,7 +1718,7 @@ dependencies = [
 
 [[package]]
 name = "owt-time"
-version = "0.19.1"
+version = "0.20.0"
 dependencies = [
  "jiff",
  "thiserror",
@@ -1727,7 +1727,7 @@ dependencies = [
 
 [[package]]
 name = "owt-web"
-version = "0.19.1"
+version = "0.20.0"
 dependencies = [
  "anyhow",
  "askama",
