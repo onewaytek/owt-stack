@@ -71,10 +71,13 @@ silent or wrong about calendar semantics, which is where the defects are.
      (`2027-11-07 01:30 happens twice in America/Chicago: CDT (-05:00) or CST
      (-06:00)` and their labels as fields), so the form asks; `choose(Occurrence)` then
      takes the one picked.
-   - `compatible()` never fails: a gap moves forward by its length, a fold takes the
+   - `compatible()` fails only out of range (`None`): a gap moves forward by its length, a fold takes the
      first occurrence (jiff's, Temporal's and RFC 5545's default). Day bounds use it, so
      a day whose midnight is skipped (Santiago in September) starts at the first instant
      that exists.
+   - A wall time whose instant `time` cannot represent (`9999-12-31 23:30` in
+     America/Chicago) is `Resolved::OutOfRange`, never an instant read as UTC; `for_entry`
+     refuses it with `EntryError::OutOfRange`, and day bounds saturate at the range's ends.
    - Postgres's `timestamp AT TIME ZONE` moves a gap forward like `compatible()` and
      silently takes the **second** occurrence of a fold (`tests/postgres.rs` records
      it), where `compatible()` takes the first and `for_entry` asks. So a typed wall

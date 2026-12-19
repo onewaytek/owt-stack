@@ -58,7 +58,7 @@ proptest! {
         let resolved = resolve(local, &zone);
         // An existing wall time resolves to an instant that shows it: `at` itself, or
         // the other occurrence in a fold.
-        prop_assert_eq!(owt_time::local_date_time(resolved.compatible(), &zone), local);
+        prop_assert_eq!(owt_time::local_date_time(resolved.compatible().unwrap(), &zone), local);
         // Typed, it is accepted unless it happens twice; then `at` is one of the two
         // choices.
         if let Resolved::Fold { .. } = resolved {
