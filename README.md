@@ -8335,7 +8335,9 @@ is a release binary checked against its SHA-256.
 The pull requests are one per app, channel, variant and mode, each rewriting only the
 matching environments' `image.yaml` (`repository`, `digest`, `version`): `promote: auto`
 turns auto-merge (squash) on, so the pull request merges once the deployments
-repository's checks pass; `promote: pr` labels it `production` and waits for the owner,
+repository's checks pass (in a repository without auto-merge, a warning names the pull
+request and it waits for a merge by hand, as `promote: pr` does; the run goes on to the
+next stream); `promote: pr` labels it `production` and waits for the owner,
 whose merge is the release (CODEOWNERS). It never pushes to the default branch, and it
 closes an older open pin of the same stream as superseded. A rerun is idempotent: the
 same digest changes nothing and leaves the open pull request, and any choice made on it,

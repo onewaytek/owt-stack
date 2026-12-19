@@ -390,7 +390,10 @@ jobs:
                 done
 
             if [[ $promote == auto ]]; then
-              gh pr merge "$url" --auto --squash
+              # A repository without auto-merge refuses: the pin waits for a merge by hand.
+              if ! gh pr merge "$url" --auto --squash; then
+                echo "::warning::$url: auto-merge refused; the pin waits for a merge"
+              fi
             fi
           done < <(printf '%s\n' "${!streams[@]}" | sort)
           echo "pull-requests=${urls[*]}" >> "$GITHUB_OUTPUT"

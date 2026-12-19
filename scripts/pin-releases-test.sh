@@ -85,7 +85,8 @@ for a in "$@"; do
   prev=$a
 done
 case "$1 $2" in
-  "label create"|"pr edit"|"pr merge"|"workflow run") ;;
+  "pr merge") [ -z "${MERGE_REFUSED:-}" ] || { echo "GraphQL: auto-merge is not allowed" >&2; exit 1; } ;;
+  "label create"|"pr edit"|"workflow run") ;;
   "pr list")
     prefix=$(printf '%s' "$jq" | sed -n 's/.*startswith("\([^"]*\)").*/\1/p')
     other=$(printf '%s' "$jq" | sed -n 's/.*!= "\([^"]*\)".*/\1/p')
@@ -269,6 +270,20 @@ for bad in latest v1.4 "1.4.0+build"; do
     '[ "$RC" != 0 ] && grep -q "::error::.*is not a semantic version" "$work/run.log" && [ "$(wc -l <"$PRS")" = "$before" ]'
 done
 setbase prod 0.9.0
+
+# A repository without auto-merge: `gh pr merge --auto` fails. The auto stream (sorted
+# first) warns and the stream after it is still pinned; both pull requests open and the
+# output lists them.
+settag myapp 1.0.1-rc.3 b
+settag myapp 1.6.0 c
+before=$(wc -l <"$PRS")
+MERGE_REFUSED=1 run
+check "a refused auto-merge is a warning naming the pull request, and the run succeeds" \
+  '[ "$RC" = 0 ] && grep -q "^::warning::https://example.test/pull/$((before + 1)): auto-merge refused; the pin waits for a merge" "$work/run.log"'
+check "a refused auto-merge does not stop the streams after it" \
+  'has rc-auto-1.0.1-rc.3 && has stable-pr-1.6.0 && [ "$(wc -l <"$PRS")" = "$((before + 2))" ]'
+check "the output lists both pull requests after a refused auto-merge" \
+  'grep -q "^pull-requests=.*pull/$((before + 1)).*pull/$((before + 2))" "$GITHUB_OUTPUT"'
 
 # A package this repository cannot read: a warning, the other apps carry on, no failure.
 rm "$work/reg/myapp.tags"
