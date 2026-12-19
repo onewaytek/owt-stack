@@ -17,6 +17,9 @@ metadata:
   labels: {app: "{{ $name }}"}
 spec:
   replicas: {{ .Values.replicas }}
+  {{- if ne (toString .Values.minReadySeconds) "" }}
+  minReadySeconds: {{ .Values.minReadySeconds }}
+  {{- end }}
   # Surge before terminate: with one replica, this is what keeps a rollout (or a
   # bad image) from taking the site down.
   strategy:
@@ -66,6 +69,41 @@ spec:
             limits: {memory: {{ .Values.memoryLimit | quote }}}
           securityContext:
             {{- include "owt.securityContext" . | nindent 12 }}
+        {{- range .Values.extraInitContainers }}
+        # After migrate, in the app image, with its environment and limits.
+        - name: {{ .name }}
+          image: {{ $image }}
+          {{- with .command }}
+          command: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .args }}
+          args: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          envFrom:
+            - secretRef: {name: "{{ $name }}-env", optional: true}
+            {{- include "owt.settingsRef" $ | nindent 12 }}
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef: {fieldPath: metadata.namespace}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef: {name: "{{ $db }}-app", key: uri}
+            - name: DB_RUNTIME_ROLE
+              valueFrom:
+                secretKeyRef: {name: "{{ $db }}-runtime", key: username}
+            - {name: PGSSLMODE, value: verify-full}
+            - {name: PGSSLROOTCERT, value: /etc/db-ca/ca.crt}
+            - {name: RUST_LOG, value: {{ $.Values.rustLog | quote }}}
+          volumeMounts:
+            - {name: db-ca, mountPath: /etc/db-ca, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: {{ $.Values.memoryLimit | quote }}}
+          securityContext:
+            {{- include "owt.securityContext" $ | nindent 12 }}
+        {{- end }}
       containers:
         - name: app
           image: {{ $image }}
@@ -119,18 +157,25 @@ spec:
             {{- with .Values.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+          {{- with .Values.lifecycle }}
+          lifecycle:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           # Startup includes connecting; until Postgres is up the process exits and
           # restarts, which this tolerates without flapping.
           startupProbe:
             httpGet: {path: {{ .Values.probes.startupPath }}, port: http}
-            periodSeconds: 5
-            failureThreshold: 60
+            {{- include "owt.probeTuning" .Values.probes.startup | nindent 12 }}
           readinessProbe:
             httpGet: {path: {{ .Values.probes.readinessPath }}, port: http}
-            periodSeconds: 10
+            {{- include "owt.probeTuning" .Values.probes.readiness | nindent 12 }}
           livenessProbe:
+            {{- if eq .Values.probes.livenessType "tcp" }}
+            tcpSocket: {port: http}
+            {{- else }}
             httpGet: {path: {{ .Values.probes.livenessPath }}, port: http}
-            periodSeconds: 30
+            {{- end }}
+            {{- include "owt.probeTuning" .Values.probes.liveness | nindent 12 }}
           resources:
             requests: {cpu: 50m, memory: 128Mi}
             limits:
@@ -188,3 +233,22 @@ spec:
   tls:
     termination: edge
     insecureEdgeTerminationPolicy: Redirect
+{{- range .Values.extraRoutes }}
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: {{ $name }}-{{ .name }}
+  namespace: {{ $ns }}
+  labels: {app: "{{ $name }}"}
+  annotations:
+    haproxy.router.openshift.io/hsts_header: max-age=31536000
+    haproxy.router.openshift.io/timeout: {{ .timeout | default $.Values.routeTimeout | quote }}
+spec:
+  host: {{ .host }}
+  to: {kind: Service, name: "{{ $name }}"}
+  port: {targetPort: http}
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+{{- end }}

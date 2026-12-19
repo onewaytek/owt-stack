@@ -28,6 +28,19 @@ spec:
     size: {{ .Values.database.size }}
     storageClass: {{ .Values.database.storageClass }}
   enableSuperuserAccess: false
+  {{- if or .Values.database.parameters .Values.database.sharedPreloadLibraries }}
+  postgresql:
+    {{- with .Values.database.parameters }}
+    parameters:
+      {{- range $k, $v := . }}
+      {{ $k | quote }}: {{ toString $v | quote }}
+      {{- end }}
+    {{- end }}
+    {{- with .Values.database.sharedPreloadLibraries }}
+    shared_preload_libraries:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+  {{- end }}
   # The app's runtime role: it logs in and owns nothing.
   managed:
     roles:

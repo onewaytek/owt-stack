@@ -8210,9 +8210,27 @@ What only the chart has:
   container and every job, so git wins over the Secret. Off by default; turning it on
   changes the pod template and rolls the pods once.
 - `externalSecrets`: below.
+- For an app whose own template grew past the chart's, each optional and unset by
+  default, so nothing renders differently until an app sets one:
+  - `minReadySeconds`: on the Deployment (empty sets none).
+  - `extraInitContainers[]` (`name`, `args`, optionally `command`): init containers
+    run after `migrate`, in the app image, with `migrate`'s environment, volume mounts,
+    resources and security context (an idempotent seeding step, for example).
+  - `lifecycle.preStop`: the app container's hook as Kubernetes has it (an exec that
+    signals a socket drain and then sleeps, for example). It runs before SIGTERM and
+    counts against `terminationGracePeriodSeconds`, which must exceed the hook's time
+    plus the app's own shutdown.
+  - `probes.{startup,readiness,liveness}.{periodSeconds,timeoutSeconds,failureThreshold}`
+    (the defaults are the template's: 5s and 60 failures, 10s, 30s; no timeout), and
+    `probes.livenessType: tcp` for a liveness probe that is a `tcpSocket` on the http
+    port rather than an `httpGet` on `livenessPath`.
+  - `database.parameters` (a map merged into the Cluster's `spec.postgresql.parameters`,
+    values quoted as strings) and `database.sharedPreloadLibraries`.
+  - `extraRoutes[]` (`name`, `host`, optionally `timeout`, by default `routeTimeout`):
+    more Routes, `<name>-<entry>`, to the app's Service with the main Route's TLS.
+  - `extraEnvFrom` takes `configMapRef` entries as well as `secretRef`.
 
-Anything else the app deploys (a second Deployment, an extra Route, an
-EgressFirewall) stays plain manifests in a second source of the Application.
+Anything else the app deploys (a second Deployment, an EgressFirewall) stays plain manifests in a second source of the Application.
 
 **Secrets from OpenBao.** With `externalSecrets.enabled`, the chart adds a
 ServiceAccount `eso-openbao`, a namespaced SecretStore `openbao` (the `vault`

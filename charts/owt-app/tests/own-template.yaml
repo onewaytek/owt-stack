@@ -1,0 +1,34 @@
+name: myapp
+namespace: myapp
+image: {repository: ghcr.io/onewaytek/myapp, digest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", version: 1.2.3}
+postgresMajor: "18"
+settings:
+  configMap: true
+minReadySeconds: 10
+terminationGracePeriodSeconds: 60
+extraEnvFrom:
+  - configMapRef: {name: myapp-extra}
+  - secretRef: {name: myapp-more}
+extraInitContainers:
+  - name: seed
+    args: [seed]
+  - name: warm
+    command: [/bin/warm]
+    args: [--fast]
+lifecycle:
+  preStop:
+    exec: {command: [/bin/sh, -c, "myapp drain; sleep 20"]}
+probes:
+  livenessType: tcp
+  startup: {periodSeconds: 2, failureThreshold: 90}
+  readiness: {periodSeconds: 3, timeoutSeconds: 4, failureThreshold: 5}
+  liveness: {periodSeconds: 7, timeoutSeconds: 8, failureThreshold: 9}
+database:
+  parameters:
+    shared_buffers: 256MB
+    auto_explain.log_min_duration: 500ms
+    idle_session_timeout: 0
+  sharedPreloadLibraries: [auto_explain]
+extraRoutes:
+  - {name: stream, host: stream.myapp.example.com, timeout: 1h}
+  - {name: plain, host: plain.myapp.example.com}
