@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.18.0](https://github.com/onewaytek/owt-stack/compare/v0.17.3...v0.18.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **deploy:** deploy-pin.yml is deleted. An app's release workflow drops its deploy job; the deployments repository calls pin-releases.yml on a schedule instead (README, "Deploying with GitOps", "Rollout") and each app's ghcr package grants it read access.
+
+### Features
+
+* **ci:** a reusable workflow files cards on a board over MCP ([#450](https://github.com/onewaytek/owt-stack/issues/450)) ([5fa1aed](https://github.com/onewaytek/owt-stack/commit/5fa1aed1b50f06bb2aa484bb2e852f0cb777ae22))
+
+
+### Bug Fixes
+
+* **ci:** quote the release workflow's cards value so the file loads ([#454](https://github.com/onewaytek/owt-stack/issues/454)) ([e8fa1cf](https://github.com/onewaytek/owt-stack/commit/e8fa1cf9dd5e8ba6201543f063bb27b484476e93))
+* **deps:** clear the Dependabot backlog ([#447](https://github.com/onewaytek/owt-stack/issues/447)) ([2afe33e](https://github.com/onewaytek/owt-stack/commit/2afe33e37a0613ce744b76a0390787963af9380d))
+
+
+### Continuous Integration
+
+* **deploy:** pin-releases.yml pulls release pins from ghcr, replacing deploy-pin.yml ([#455](https://github.com/onewaytek/owt-stack/issues/455)) ([0d540bd](https://github.com/onewaytek/owt-stack/commit/0d540bde202df5a99d20c450e72b8a5881228bf9))
+
 ## [0.17.3](https://github.com/onewaytek/owt-stack/compare/v0.17.2...v0.17.3) (2026-12-17)
 
 
