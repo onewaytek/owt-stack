@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.19.1](https://github.com/onewaytek/owt-stack/compare/v0.19.0...v0.19.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **deploy:** pin-releases verifies the signature image.yml makes ([#462](https://github.com/onewaytek/owt-stack/issues/462)) ([c4c8847](https://github.com/onewaytek/owt-stack/commit/c4c88470fa9ec4ff5f825adc5073c6e7f4cf0767))
+* **deps:** move to rsa 0.10 and lift the rustsec-2023-0071 ignore ([#460](https://github.com/onewaytek/owt-stack/issues/460)) ([9324b99](https://github.com/onewaytek/owt-stack/commit/9324b99dfeca5dd2a8823fe124750f5fb48c1c65))
+
 ## [0.19.0](https://github.com/onewaytek/owt-stack/compare/v0.18.0...v0.19.0) (2026-12-19)
 
 
