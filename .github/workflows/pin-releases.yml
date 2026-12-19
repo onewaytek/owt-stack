@@ -1,0 +1,396 @@
+name: Pin releases
+
+# Reusable, called on a schedule by the deployments repository: it finds the releases
+# the apps pushed to ghcr and opens the pull requests that pin them (README, "Deploying
+# with GitOps": "Rollout"). The deployments repository pulls; no app repository holds a
+# credential for it, and no GitHub App is involved.
+#
+#   # .github/workflows/pin-releases.yml in the deployments repository
+#   on:
+#     schedule: [{cron: "*/15 * * * *"}]
+#     workflow_dispatch:
+#   permissions: {}
+#   jobs:
+#     pin:
+#       permissions:
+#         contents: write
+#         pull-requests: write
+#         packages: read
+#         actions: write
+#       uses: onewaytek/owt-stack/.github/workflows/pin-releases.yml@<commit>  # vX.Y.Z
+#       with:
+#         validate-workflow: validate.yml
+#
+# For every `apps/*/*/target.yaml` in the calling repository it reads `app`, `channel`,
+# `variant` and the environment's `image.yaml`, lists the tags of ghcr.io/<org>/<app>
+# through the registry API and takes the highest semantic version of the environment's
+# channel (`stable`: X.Y.Z; `rc`: X.Y.Z-rc.N; a `variant: hsm` environment: the same
+# with a `-hsm` suffix). Floating and test tags never count. Only a candidate higher than
+# the version `image.yaml` holds is pinned, so it never rolls an environment back; a
+# deliberate rollback is a pull request written by hand.
+#
+# The candidate's digest is read from its manifest and the image is verified before it is
+# pinned: `cosign verify`, keyless, the signer being a workflow of <org>/<app> (image.yml
+# signs that way). An image that does not verify is a warning and no pin.
+#
+# The pull requests are the flow deploy-pin used: one branch and pull request per app,
+# channel, variant and promotion mode, rewriting only `image.yaml` (repository, digest,
+# version). `promote: auto` turns auto-merge on (squash); `promote: pr` labels the pull
+# request `production` and waits for the owner, whose merge is the release (CODEOWNERS).
+# An older open pin of the same stream is closed as superseded. A rerun continues the
+# branch with ordinary commits (never a force push) and leaves an open pull request alone
+# when there is nothing new; a pin whose pull request a person closed is not reopened. It
+# never pushes to the default branch.
+#
+# Pull requests opened with GITHUB_TOKEN start no workflows, so after each push it
+# dispatches `validate-workflow` on the pin branch (`gh workflow run <file> --ref
+# <branch>`), and the required check appears on the pull request's head commit. That
+# workflow must accept `workflow_dispatch`.
+#
+# One-time setup: each app's ghcr package grants the deployments repository read access
+# (package settings, "Manage Actions access").
+
+on:
+  workflow_call:
+    inputs:
+      org:
+        description: The owner of the app images, ghcr.io/<org>/<app>; empty means the caller's owner.
+        type: string
+        default: ""
+      validate-workflow:
+        description: >-
+          The caller's workflow file to dispatch on each pin branch (for example
+          `validate.yml`); it must accept `workflow_dispatch`. Empty dispatches nothing.
+        type: string
+        default: ""
+    outputs:
+      pull-requests:
+        description: The URLs of the pull requests opened or updated, space-separated.
+        value: ${{ jobs.pin.outputs.pull-requests }}
+
+permissions: {}
+
+jobs:
+  pin:
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '"arc-openshift-k8s"') }}
+    permissions:
+      contents: write
+      pull-requests: write
+      packages: read
+      actions: write
+    timeout-minutes: 15
+    # One run at a time, so supersession sees the previous run's pull requests.
+    concurrency:
+      group: pin-releases-${{ github.repository }}
+      cancel-in-progress: false
+    outputs:
+      pull-requests: ${{ steps.pin.outputs.pull-requests }}
+    env:
+      YQ_VERSION: v4.54.1
+      YQ_SHA256: 8e34fc298390875de416e6a4afcb8cabeceb25d9aa8506c1a2f9353cf702ea5f
+      # The ARC runner image has no gh (release.yml): installed here, pinned.
+      GH_VERSION: 2.103.3
+      GH_SHA256: 4c806978ffce1cec70853302a56d70ac6da4f19bae7adca4e1a8ab00633dd91d
+      # cosign's release binary, checked against its SHA-256 as image.yml installs it.
+      COSIGN_VERSION: "3.0.6"
+      COSIGN_SHA256: c956e5dfcac53d52bcf058360d579472f0c1d2d9b69f55209e256fe7783f4c74
+    steps:
+      - name: Check the inputs
+        id: inputs
+        env:
+          ORG: ${{ inputs.org || github.repository_owner }}
+          VALIDATE: ${{ inputs.validate-workflow }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          [[ $ORG =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]] || fail "org '$ORG' is not an owner name"
+          [[ -z $VALIDATE || $VALIDATE =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] \
+            || fail "validate-workflow '$VALIDATE' is not a workflow file name"
+          echo "org=${ORG,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Install yq, gh and cosign
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/bin"; mkdir -p "$bin"
+          curl -sSfL --retry 3 -o "$bin/yq" \
+            "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
+          echo "${YQ_SHA256}  $bin/yq" | sha256sum -c -
+          chmod +x "$bin/yq"
+          curl -sSfL --retry 3 -o "$bin/cosign" \
+            "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-amd64"
+          echo "${COSIGN_SHA256}  $bin/cosign" | sha256sum -c -
+          chmod 0755 "$bin/cosign"
+          tgz="$RUNNER_TEMP/gh.tar.gz"
+          curl -sSfL --retry 3 -o "$tgz" \
+            "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz"
+          echo "${GH_SHA256}  $tgz" | sha256sum -c -
+          tar -xzf "$tgz" -C "$bin" --strip-components=2 "gh_${GH_VERSION}_linux_amd64/bin/gh"
+          rm -f "$tgz"
+          echo "$bin" >> "$GITHUB_PATH"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: true
+
+      # Keep this the last step: scripts/pin-releases-test.sh runs its script.
+      - name: Pin the releases
+        id: pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ORG: ${{ steps.inputs.outputs.org }}
+          VALIDATE: ${{ inputs.validate-workflow }}
+          REGISTRY: ghcr.io
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=$(git rev-parse --abbrev-ref HEAD)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          semver='[0-9]+\.[0-9]+\.[0-9]+'
+          docker_config=$(mktemp -d)
+          trap 'rm -rf "$docker_config"' EXIT
+          export DOCKER_CONFIG="$docker_config"
+          printf '%s' "$GH_TOKEN" | cosign login "$REGISTRY" -u "${GITHUB_ACTOR:-github-actions}" --password-stdin >/dev/null
+
+          # Semver precedence of two versions: prints -1, 0 or 1 (the build variant's suffix
+          # is dropped first; a pre-release is lower than its release; numeric
+          # pre-release identifiers compare as numbers, so rc.10 is higher than rc.9).
+          vcmp() {
+            local a=$1 b=$2 variant=${3:-} pa="" pb="" i x y
+            if [[ -n $variant ]]; then a=${a%-"$variant"}; b=${b%-"$variant"}; fi
+            [[ $a == *-* ]] && pa=${a#*-}
+            [[ $b == *-* ]] && pb=${b#*-}
+            local -a ca cb ia ib
+            IFS=. read -ra ca <<<"${a%%-*}"; IFS=. read -ra cb <<<"${b%%-*}"
+            for i in 0 1 2; do
+              x=$((10#${ca[i]:-0})); y=$((10#${cb[i]:-0}))
+              if (( x != y )); then (( x > y )) && echo 1 || echo -1; return; fi
+            done
+            if [[ $pa == "$pb" ]]; then echo 0; return; fi
+            if [[ -z $pa ]]; then echo 1; return; fi
+            if [[ -z $pb ]]; then echo -1; return; fi
+            IFS=. read -ra ia <<<"$pa"; IFS=. read -ra ib <<<"$pb"
+            for (( i = 0; i < ${#ia[@]} || i < ${#ib[@]}; i++ )); do
+              if (( i >= ${#ia[@]} )); then echo -1; return; fi
+              if (( i >= ${#ib[@]} )); then echo 1; return; fi
+              x=${ia[i]}; y=${ib[i]}
+              if [[ $x == "$y" ]]; then continue; fi
+              if [[ $x =~ ^[0-9]+$ && $y =~ ^[0-9]+$ ]]; then
+                (( 10#$x > 10#$y )) && echo 1 || echo -1
+              elif [[ $x =~ ^[0-9]+$ ]]; then echo -1
+              elif [[ $y =~ ^[0-9]+$ ]]; then echo 1
+              else
+                [[ $(printf '%s\n%s\n' "$x" "$y" | LC_ALL=C sort | head -n1) == "$x" ]] && echo -1 || echo 1
+              fi
+              return
+            done
+            echo 0
+          }
+
+          # The registry, per app: a pull token (bearer from the registry's token service
+          # with GITHUB_TOKEN) and the tag list. A package this repository cannot read is a
+          # warning and the app is skipped.
+          declare -A tags=() tokens=()
+          list_tags() {
+            local app=$1 tok out hdr url next
+            [[ -z ${tags[$app]+x} ]] || return 0
+            tags[$app]=""
+            if ! tok=$(curl -sSf --retry 3 -u "${GITHUB_ACTOR:-github-actions}:$GH_TOKEN" \
+                "https://$REGISTRY/token?service=$REGISTRY&scope=repository:$ORG/$app:pull" | yq -p=json '.token') \
+                || [[ -z $tok || $tok == null ]]; then
+              echo "::warning::$app: no registry token for $REGISTRY/$ORG/$app; nothing pinned"; return 0
+            fi
+            tokens[$app]=$tok
+            hdr=$(mktemp)
+            url="https://$REGISTRY/v2/$ORG/$app/tags/list?n=1000"
+            while [[ -n $url ]]; do
+              if ! out=$(curl -sSf --retry 3 -D "$hdr" -H "Authorization: Bearer $tok" "$url"); then
+                echo "::warning::$app: cannot list the tags of $REGISTRY/$ORG/$app (does the package grant this repository read access?); nothing pinned"
+                tags[$app]=""; rm -f "$hdr"; return 0
+              fi
+              tags[$app]+="$(printf '%s' "$out" | yq -p=json '(.tags // [])[]')"$'\n'
+              next=$(sed -n 's/^[Ll]ink: *<\([^>]*\)>; *rel="next".*/\1/p' "$hdr" | tr -d '\r')
+              if [[ -n $next ]]; then url="https://$REGISTRY$next"; else url=""; fi
+            done
+            rm -f "$hdr"
+          }
+
+          # The newest verified release of a stream: sets CAND_VERSION and CAND_DIGEST
+          # (both empty when there is none). Memoised, so a stream's environments share it.
+          declare -A cand_version=() cand_digest=()
+          candidate() {
+            local app=$1 channel=$2 variant=$3 key="$1|$2|$3" re t best="" digest
+            CAND_VERSION=""; CAND_DIGEST=""
+            if [[ -n ${cand_version[$key]+x} ]]; then CAND_VERSION=${cand_version[$key]}; CAND_DIGEST=${cand_digest[$key]}; return 0; fi
+            cand_version[$key]=""; cand_digest[$key]=""
+            list_tags "$app"
+            re="^$semver"
+            [[ $channel == rc ]] && re+='-rc\.[0-9]+'
+            [[ -z $variant ]] || re+="-$variant"
+            re+='$'
+            while read -r t; do
+              [[ $t =~ $re ]] || continue
+              if [[ -z $best || $(vcmp "$t" "$best" "$variant") == 1 ]]; then best=$t; fi
+            done <<<"${tags[$app]}"
+            [[ -n $best ]] || return 0
+            if ! digest=$(curl -sSfI --retry 3 -H "Authorization: Bearer ${tokens[$app]}" \
+                -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json" \
+                "https://$REGISTRY/v2/$ORG/$app/manifests/$best" \
+                | tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest: *//p' | head -n1) \
+                || [[ ! $digest =~ ^sha256:[a-f0-9]{64}$ ]]; then
+              echo "::warning::$app $best: no digest in the registry's manifest; nothing pinned"; return 0
+            fi
+            if ! cosign verify --certificate-identity-regexp "^https://github.com/$ORG/$app/\\.github/workflows/" \
+                --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+                "$REGISTRY/$ORG/$app@$digest" >/dev/null 2>&1; then
+              echo "::warning::$app $best ($digest) is not signed by a workflow of $ORG/$app; nothing pinned"; return 0
+            fi
+            cand_version[$key]=$best; cand_digest[$key]=$digest
+            CAND_VERSION=$best; CAND_DIGEST=$digest
+          }
+
+          declare -A streams=()
+          shopt -s nullglob
+          for t in apps/*/*/target.yaml; do
+            app=$(yq '.app // ""' "$t"); channel=$(yq '.channel // ""' "$t")
+            variant=$(yq '.variant // ""' "$t"); promote=$(yq '.promote // ""' "$t")
+            [[ $app =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] || { echo "::error::$t: app '$app' is not a name"; exit 1; }
+            [[ $channel == rc || $channel == stable ]] || { echo "::error::$t: channel '$channel' is not rc or stable"; exit 1; }
+            [[ -z $variant || $variant =~ ^[a-z0-9]+$ ]] || { echo "::error::$t: variant '$variant' is not a word"; exit 1; }
+            [[ $promote == auto || $promote == pr ]] || { echo "::error::$t: promote '$promote'"; exit 1; }
+            streams["$app|$channel|$variant|$promote"]+="$(dirname "$t") "
+          done
+          if [[ ${#streams[@]} -eq 0 ]]; then
+            echo "::notice::no apps/*/*/target.yaml in $GH_REPO; nothing pinned"
+            echo "pull-requests=" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+
+          urls=()
+          while IFS= read -r key; do
+            IFS='|' read -r APP CHANNEL VARIANT promote <<<"$key"
+            candidate "$APP" "$CHANNEL" "$VARIANT"
+            VERSION=$CAND_VERSION; DIGEST=$CAND_DIGEST
+            [[ -n $VERSION ]] || continue
+            repo="$REGISTRY/$ORG/$APP"
+            git checkout -q "$base"
+            prefix="deploy-pin/${APP}-${CHANNEL}${VARIANT:+-$VARIANT}-${promote}-"
+            branch="${prefix}${VERSION}"
+            # Only an environment running something lower than the candidate is pinned. A
+            # hand-written image.version may carry a leading v; any other shape cannot be
+            # compared, so the run refuses to pin rather than guess.
+            dirs=""
+            for d in ${streams[$key]}; do
+              cur=$(yq '.image.version // ""' "$d/image.yaml" 2>/dev/null || true)
+              if [[ -n $cur && $cur != null ]]; then
+                cur=${cur#v}
+                if [[ ! $cur =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+                  echo "::error::$d/image.yaml: image.version '$cur' is not a semantic version (N.N.N, optional leading v, optional -suffix); fix it by hand, nothing is pinned"
+                  exit 1
+                fi
+                [[ $(vcmp "$VERSION" "$cur" "$VARIANT") == 1 ]] || continue
+              fi
+              dirs+="$d "
+            done
+            [[ -n $dirs ]] || continue
+            # An open pin of the stream that is higher than the candidate stands.
+            newer=""
+            while read -r head; do
+              [[ -n $head && $head != "$branch" ]] || continue
+              other=${head#"$prefix"}
+              if [[ $other =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ && $(vcmp "$VERSION" "$other" "$VARIANT") == -1 ]]; then
+                newer="$other (open pin $head)"; break
+              fi
+            done < <(gh pr list --state open --json headRefName \
+              --jq ".[].headRefName | select(startswith(\"$prefix\"))")
+            if [[ -n $newer ]]; then
+              echo "::notice::$APP $CHANNEL${VARIANT:+ ($VARIANT)} ($promote) already has $newer; $VERSION is lower, so nothing is pinned"
+              continue
+            fi
+            # A pin a person closed unmerged is theirs to reopen.
+            if [[ -n $(gh pr list --state closed --head "$branch" --json url --jq '.[0].url // empty') ]]; then
+              echo "::notice::the pull request for $branch was closed; $APP $VERSION is not pinned again"
+              continue
+            fi
+            # A rerun continues the branch with ordinary commits; it never rewrites history.
+            if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+              git fetch -q --depth=1 origin "$branch"
+              git checkout -q -B "$branch" FETCH_HEAD
+            else
+              git checkout -q -b "$branch"
+            fi
+            names=()
+            for d in $dirs; do
+              REPO="$repo" DIGEST="$DIGEST" VERSION="$VERSION" yq -n \
+                '.image.repository = strenv(REPO) | .image.digest = strenv(DIGEST) | .image.version = strenv(VERSION)' \
+                > "$d/image.yaml"
+              git add "$d/image.yaml"
+              names+=("${d#apps/}")
+            done
+            list=$(IFS=,; echo "${names[*]}")
+            title="chore(deploy): ${APP} ${VERSION} to ${list//,/, }"
+            # The commit header obeys the deployments repository's commitlint (<= 100).
+            [[ ${#title} -le 100 ]] || title="chore(deploy): ${APP} ${VERSION} to ${#names[@]} environments"
+            # Body lines stay <= 100 too: the digest and the run on lines of their own.
+            pushed=""
+            if ! git diff --cached --quiet; then
+              git commit -q -m "$title" -m "Repository: ${repo}
+          Digest: ${DIGEST}
+          Run: ${SOURCE}"
+              git push -q origin "$branch"
+              pushed=1
+            fi
+            # The environments' image.yaml files equal the base's: they already run this pin.
+            files=(); for d in $dirs; do files+=("$d/image.yaml"); done
+            if git diff --quiet "$base" HEAD -- "${files[@]}"; then
+              echo "::notice::${names[*]} already run $VERSION ($DIGEST)"; continue
+            fi
+            # Pull requests opened with GITHUB_TOKEN start no workflows: dispatch the
+            # caller's validation on the branch, so the required check reports on its head.
+            if [[ -n $pushed && -n $VALIDATE ]]; then
+              gh workflow run "$VALIDATE" --ref "$branch"
+            fi
+
+            body="Pins \`${repo}@${DIGEST}\` (${VERSION}) in: ${list//,/, }.
+
+          Opened by owt-stack pin-releases from ${SOURCE}."
+            labels=()
+            if [[ $promote == pr ]]; then
+              gh label create production --color B60205 \
+                --description "A production pin: the owner's merge is the release" --force >/dev/null
+              labels=(production)
+              body+="
+
+          **Production:** merging this pull request releases ${VERSION}."
+            fi
+            url=$(gh pr list --state open --head "$branch" --json url --jq '.[0].url // empty')
+            if [[ -n $url ]]; then
+              # Nothing new: the open pull request (and any choice made on it) stands.
+              if [[ -z $pushed ]]; then
+                echo "unchanged $url"; urls+=("$url"); continue
+              fi
+              gh pr edit "$url" --title "$title" --body "$body" "${labels[@]/#/--add-label=}" >/dev/null
+              echo "updated $url"
+            else
+              url=$(gh pr create --base "$base" --head "$branch" --title "$title" --body "$body" "${labels[@]/#/--label=}")
+              echo "opened $url"
+            fi
+            urls+=("$url")
+
+            # Older pins of the same stream would conflict with this one: close them.
+            gh pr list --state open --json number,headRefName \
+              --jq ".[] | select(.headRefName | startswith(\"$prefix\")) | select(.headRefName != \"$branch\") | .number" \
+              | while read -r n; do
+                  gh pr close "$n" --delete-branch --comment "Superseded by $url." >/dev/null
+                  echo "closed #$n (superseded)"
+                done
+
+            if [[ $promote == auto ]]; then
+              gh pr merge "$url" --auto --squash
+            fi
+          done < <(printf '%s\n' "${!streams[@]}" | sort)
+          echo "pull-requests=${urls[*]}" >> "$GITHUB_OUTPUT"
