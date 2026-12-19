@@ -30,8 +30,11 @@ name: Pin releases
 # deliberate rollback is a pull request written by hand.
 #
 # The candidate's digest is read from its manifest and the image is verified before it is
-# pinned: `cosign verify`, keyless, the signer being a workflow of <org>/<app> (image.yml
-# signs that way). An image that does not verify is a warning and no pin.
+# pinned: `cosign verify`, keyless. image.yml is a reusable workflow, so the certificate's
+# identity is <org>/owt-stack's `image.yml` (at the ref the app calls it at) and the app's
+# repository is the certificate's GitHub workflow repository: both are required, so only
+# <org>/<app>'s own run of the shared workflow passes. An image that does not verify is a
+# warning and no pin.
 #
 # The pull requests are the flow deploy-pin used: one branch and pull request per app,
 # channel, variant and promotion mode, rewriting only `image.yaml` (repository, digest,
@@ -245,10 +248,12 @@ jobs:
                 || [[ ! $digest =~ ^sha256:[a-f0-9]{64}$ ]]; then
               echo "::warning::$app $best: no digest in the registry's manifest; nothing pinned"; return 0
             fi
-            if ! cosign verify --certificate-identity-regexp "^https://github.com/$ORG/$app/\\.github/workflows/" \
+            if ! cosign verify \
+                --certificate-identity-regexp "^https://github\\.com/$ORG/owt-stack/\\.github/workflows/image\\.yml@" \
                 --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+                --certificate-github-workflow-repository "$ORG/$app" \
                 "$REGISTRY/$ORG/$app@$digest" >/dev/null 2>&1; then
-              echo "::warning::$app $best ($digest) is not signed by a workflow of $ORG/$app; nothing pinned"; return 0
+              echo "::warning::$app $best ($digest) is not signed by $ORG/owt-stack's image.yml run for $ORG/$app; nothing pinned"; return 0
             fi
             cand_version[$key]=$best; cand_digest[$key]=$digest
             CAND_VERSION=$best; CAND_DIGEST=$digest

@@ -66,10 +66,32 @@ esac
 CURL
 cat >"$work/bin/cosign" <<'COSIGN'
 #!/usr/bin/env bash
+# `verify` models the certificate image.yml's keyless signing makes: the identity is the
+# reusable workflow (owt-stack's image.yml), the GitHub workflow repository is the calling
+# app. A digest in $UNSIGNED has no signature; one in $FOREIGN was signed by the same
+# image.yml for another repository. The identity regexp and the repository flag must both
+# be given and both match.
 echo "cosign $*" >>"$COSIGN_LOG"
 case $1 in
   login) cat >/dev/null ;;
-  verify) img=${*: -1}; ! grep -qxF "${img#*@}" "$UNSIGNED" ;;
+  verify)
+    re=""; repo=""; issuer=""; prev=""
+    for a in "$@"; do
+      case $prev in
+        --certificate-identity-regexp) re=$a ;;
+        --certificate-github-workflow-repository) repo=$a ;;
+        --certificate-oidc-issuer) issuer=$a ;;
+      esac
+      prev=$a
+    done
+    digest=${*: -1}; digest=${digest#*@}
+    ! grep -qxF "$digest" "$UNSIGNED" || exit 1
+    san="https://github.com/myorg/owt-stack/.github/workflows/image.yml@refs/tags/v1.0.0"
+    cert_repo=myorg/myapp
+    ! grep -qxF "$digest" "$FOREIGN" || cert_repo=myorg/other
+    [ "$issuer" = https://token.actions.githubusercontent.com ] || exit 1
+    [ -n "$re" ] && [[ $san =~ $re ]] || exit 1
+    [ "$repo" = "$cert_repo" ] ;;
   *) echo "fake cosign: unexpected: $*" >&2; exit 1 ;;
 esac
 COSIGN
@@ -131,10 +153,10 @@ env_() { # env_ DIR CHANNEL PROMOTE VARIANT VERSION
 )
 
 export PATH="$work/bin:$PATH" GH_LOG="$work/gh.log" PRS="$work/prs" REG="$work/reg" \
-  REG_LOG="$work/curl.log" COSIGN_LOG="$work/cosign.log" UNSIGNED="$work/unsigned"
+  REG_LOG="$work/curl.log" COSIGN_LOG="$work/cosign.log" UNSIGNED="$work/unsigned" FOREIGN="$work/foreign"
 export GH_TOKEN=t GH_REPO=o/deployments ORG=myorg VALIDATE=validate.yml REGISTRY=ghcr.io
 export GITHUB_ACTOR=bot SOURCE=https://example.test/run/1 GITHUB_OUTPUT="$work/out"
-: >"$PRS"; : >"$GH_LOG"; : >"$REG_LOG"; : >"$COSIGN_LOG"; : >"$UNSIGNED"
+: >"$PRS"; : >"$GH_LOG"; : >"$REG_LOG"; : >"$COSIGN_LOG"; : >"$UNSIGNED"; : >"$FOREIGN"
 
 fails=0
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
@@ -197,8 +219,8 @@ check "auto-merge (squash) only for the auto stream" \
   '[ "$(grep -c "^gh pr merge" "$GH_LOG.last")" = 1 ] && grep -q "^gh pr merge .*--auto --squash" "$GH_LOG.last"'
 check "the pr streams are labelled production" \
   '[ "$(grep -c "^gh pr create.*--label=production" "$GH_LOG.last")" = 2 ]'
-check "cosign verifies keyless by workflow identity and issuer" \
-  'grep -qF -e "--certificate-identity-regexp ^https://github.com/myorg/myapp/\\.github/workflows/" "$COSIGN_LOG" && grep -qF -e "--certificate-oidc-issuer https://token.actions.githubusercontent.com" "$COSIGN_LOG" && grep -qF "ghcr.io/myorg/myapp@$(d 5)" "$COSIGN_LOG"'
+check "cosign verifies keyless: owt-stack's image.yml identity, issuer, the app as workflow repository" \
+  'grep -qF -e "--certificate-identity-regexp ^https://github\\.com/myorg/owt-stack/\\.github/workflows/image\\.yml@" "$COSIGN_LOG" && grep -qF -e "--certificate-github-workflow-repository myorg/myapp" "$COSIGN_LOG" && grep -qF -e "--certificate-oidc-issuer https://token.actions.githubusercontent.com" "$COSIGN_LOG" && grep -qF "ghcr.io/myorg/myapp@$(d 5)" "$COSIGN_LOG"'
 check "the validate workflow is dispatched on each pin branch" \
   '[ "$(grep -c "^gh workflow run validate.yml --ref deploy-pin/myapp-" "$GH_LOG.last")" = 3 ]'
 check "the step never force-pushes or pushes the default branch" \
@@ -247,7 +269,16 @@ run
 check "a pin closed by hand is not reopened" \
   '[ "$(wc -l <"$PRS")" = "$before" ] && grep -q "was closed" "$work/run.log" && ! grep -q "^gh pr create.*rc-auto" "$GH_LOG.last"'
 
-: >"$UNSIGNED"
+: >"$UNSIGNED"; : >"$FOREIGN"
+# An image signed by the same image.yml for another repository (workflow repository
+# mismatch) is refused like an unsigned one.
+d 9 >"$FOREIGN"
+before=$(wc -l <"$PRS")
+run
+check "an image another repository signed with the same image.yml opens nothing and warns" \
+  '[ "$RC" = 0 ] && [ "$(wc -l <"$PRS")" = "$before" ] && ! has stable-pr-1.1.0 && ! grep -q "^gh pr create" "$GH_LOG.last" && grep -q "^::warning::myapp 1.1.0 .* is not signed" "$work/run.log"'
+
+: >"$FOREIGN"
 run
 check "the same image pins once it verifies" 'has stable-pr-1.1.0 && imagev stable-pr-1.1.0 prod | grep -q "digest: $(d 9)"'
 
