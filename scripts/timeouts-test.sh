@@ -27,7 +27,7 @@ for f in $files; do
     /^    uses: / { calls = 1 }
     /^      - / { end_step(); step_name = $0; step_line = NR; sub(/^      - /, "", step_name) }
     /^      - name: Install / || /^        name: Install / { setup = 1 }
-    /uses: (actions\/(setup-node|cache)|dtolnay\/rust-toolchain|taiki-e\/install-action|astral-sh\/setup-uv|docker\/setup-|docker\/login-action)/ { setup = 1 }
+    /uses: (actions\/(setup-node|cache)|dtolnay\/rust-toolchain|taiki-e\/install-action|astral-sh\/setup-uv|Swatinem\/rust-cache|docker\/setup-|docker\/login-action)/ { setup = 1 }
     /^(      - |        )timeout-minutes: 10$/ { step_timeout = 1 }
     END { end_step(); end_job() }
   ' "$wf/$f.yml")
