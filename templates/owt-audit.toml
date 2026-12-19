@@ -30,20 +30,10 @@ ignore = [
     # askama release drops the dependency.
     "RUSTSEC-2026-0374", # basic-toml
 
-    # libsqlite3-sys 0.37: the bundled C SQLite carries CVE-2026-119375; fixed in
-    # 0.39. Cargo resolves the lockfile with every optional dependency of the graph,
-    # so sqlx's and sqlx-macros-core's optional `sqlx-sqlite` (and its
-    # libsqlite3-sys) sit in Cargo.lock although no crate here turns on a SQLite
-    # feature: `cargo tree -i libsqlite3-sys --target all` prints nothing, and
-    # nothing compiles or links it. sqlx-sqlite 0.9.0 caps it at <0.38, so no
-    # lockfile update can move it. Lifts when an sqlx release accepts 0.39.
-    "RUSTSEC-2026-0459", # libsqlite3-sys
-
-    # chrono, humantime: unmaintained (informational only; no known vulnerability and
-    # no patched release). Both arrive through object_store 0.14, behind owt-storage,
-    # which depends on them unconditionally; no owt-stack crate uses either directly,
-    # and no semver-compatible object_store release drops them. Lifts when
+    # chrono: unmaintained (informational only; no known vulnerability and
+    # no patched release). It arrives through object_store 0.14, behind owt-storage,
+    # which depends on it unconditionally; no owt-stack crate uses it directly,
+    # and no semver-compatible object_store release drops it. Lifts when
     # object_store moves to jiff or time.
     "RUSTSEC-2026-0543", # chrono
-    "RUSTSEC-2026-0542", # humantime
 ]

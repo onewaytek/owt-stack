@@ -122,18 +122,11 @@ Cargo.lock lists `sqlx-sqlite` and `libsqlite3-sys` even in a Postgres-only app:
 resolves the lockfile with every optional dependency, and `sqlx` and `sqlx-macros-core`
 both name `sqlx-sqlite` as one. Nothing compiles it unless a crate turns on an sqlx
 SQLite feature (`cargo tree -i libsqlite3-sys --target all` prints nothing), but
-`cargo audit` reads the lockfile, so RUSTSEC-2026-0459 (SQLite CVE-2026-119375,
-libsqlite3-sys 0.37, which sqlx-sqlite 0.9.0 caps below 0.38) fails it. An app checks
-that the tree is empty and ignores the advisory in its `.cargo/audit.toml`:
-
-```toml
-[advisories]
-ignore = [
-    # libsqlite3-sys 0.37 (SQLite CVE-2026-119375): in Cargo.lock only, as sqlx's
-    # optional sqlx-sqlite; no SQLite feature is on, so nothing compiles or links it.
-    "RUSTSEC-2026-0459",
-]
-```
+`cargo audit` reads the lockfile. sqlx 0.9.0 capped `libsqlite3-sys` below 0.38, so
+RUSTSEC-2026-0459 (SQLite CVE-2026-119375, fixed in 0.39) failed every lockfile;
+sqlx-sqlite 0.9.1 accepts the fixed release, and `cargo update` clears the advisory.
+An app whose lockfile still holds `libsqlite3-sys` below 0.39 updates it; it checks
+that the tree is empty and has no need to ignore the advisory.
 
 **Developing against a local checkout:** patch the git source in the app's
 `.cargo/config.toml` (not committed) instead of editing `Cargo.toml`:
@@ -846,6 +839,9 @@ the handler and write `<script nonce="{{ nonce }}">`.
   `127.0.0.1:9464` on a workstation, and in a pod, where the scraper reaches the pod's
   address, `metrics::spawn_listener_on_all_interfaces(9464, sample)`, which says what it
   does. `metrics::serve` stays for an app that owns its listener.
+  The app's own `metrics` dependency is the version `owt-runtime` builds with (0.25): the
+  macros record to the recorder `install` sets, and a second `metrics` version in the
+  tree has a recorder of its own, which records nothing.
 
 ### Keeping sensitive values out of logs
 
@@ -7236,7 +7232,7 @@ and `rust-ci.yml` run in a Rust job container. Red Hat's hardened Rust image
 (`registry.access.redhat.com/hi/rust:1`, whose rustc is `rust-toolchain.toml`'s channel)
 has no package manager, tar, curl, gzip or awk, and no hardened image ships them, so owt-stack
 builds its own on top of it: `images/rust-builder/Containerfile` adds node and npm (from
-`hi/nodejs:22`, the major of the workflows' `node-version` default) and sccache 0.18.0,
+`hi/nodejs:22`, the major of the workflows' `node-version` default) and sccache 0.21.0,
 nothing else, and runs as root like `hi/rust`, because GitHub job containers need it.
 Every `FROM` is pinned by digest; Renovate moves the `hi/*` digests with the other base
 images. `rust-builder.yml` builds it on a pull request touching the image (build, smoke
@@ -7256,7 +7252,7 @@ rebuilt). Their steps need no tar: the build job copies the checkout with `find`
 and hands the binary and `files` to the `scan` job, which packs the layer on the runner.
 The node and sccache steps run only when the container lacks them: `actions/setup-node`
 unless `node --version` is the major asked for, and the sccache install unless
-`sccache --version` is 0.18.0. So an override of `container` is justified when an app's
+`sccache --version` is 0.21.0. So an override of `container` is justified when an app's
 build needs more than the default has (a C library or a tool its `build.rs` runs, say): use
 an image with bash, git, coreutils and find, that works as the job's root user and has
 the Rust toolchain of `rust-toolchain.toml`; node and sccache are installed when missing,

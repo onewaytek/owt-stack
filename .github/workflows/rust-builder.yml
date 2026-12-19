@@ -36,8 +36,8 @@ concurrency:
 env:
   # cosign's release binary for linux/amd64, checked against this SHA-256 before the
   # attest job runs it (as in image.yml).
-  COSIGN_VERSION: "3.0.6"
-  COSIGN_SHA256: c956e5dfcac53d52bcf058360d579472f0c1d2d9b69f55209e256fe7783f4c74
+  COSIGN_VERSION: "3.1.6"
+  COSIGN_SHA256: 318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6
 
 jobs:
   build:

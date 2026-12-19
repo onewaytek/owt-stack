@@ -28,8 +28,8 @@ default:
 # Install the tools the recipes use, at the versions owt-stack's rust-ci.yml runs.
 setup:
     npm ci
-    cargo install sqlx-cli@0.9.0 --locked --no-default-features --features postgres,rustls
-    cargo install cargo-audit@0.22.2 --locked
+    cargo install sqlx-cli@0.9.1 --locked --no-default-features --features postgres,rustls
+    cargo install cargo-audit@0.23.0 --locked
 
 # Use .githooks/: pre-push runs `cargo fmt --check`, the commit-message lint CI runs,
 # then every executable in .githooks/pre-push.d/ (the app's own checks).

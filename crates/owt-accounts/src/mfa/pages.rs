@@ -1014,10 +1014,6 @@ fn see_other(to: &str) -> Response {
     (CachePolicy::no_store(), Redirect::to(to)).into_response()
 }
 
-#[expect(
-    clippy::result_large_err,
-    reason = "the error is the response the handler answers at once"
-)]
 fn client_ip(parts: &Parts) -> Result<IpAddr, Response> {
     ClientIp::of(parts).ok_or_else(|| {
         owt_web::Error::Internal(anyhow::anyhow!(
@@ -1028,10 +1024,6 @@ fn client_ip(parts: &Parts) -> Result<IpAddr, Response> {
 }
 
 /// The sentence for a refusal the person can act on; a fault is the error page.
-#[expect(
-    clippy::result_large_err,
-    reason = "the error is the response the handler answers at once"
-)]
 fn refusal(e: MfaError) -> Result<(StatusCode, String), Response> {
     match e {
         MfaError::Fault(_) | MfaError::Unavailable => Err(owt_web::Error::from(e).into_response()),

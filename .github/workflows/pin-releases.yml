@@ -89,14 +89,14 @@ jobs:
     outputs:
       pull-requests: ${{ steps.pin.outputs.pull-requests }}
     env:
-      YQ_VERSION: v4.54.1
-      YQ_SHA256: 8e34fc298390875de416e6a4afcb8cabeceb25d9aa8506c1a2f9353cf702ea5f
+      YQ_VERSION: v4.55.1
+      YQ_SHA256: 6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9
       # The ARC runner image has no gh (release.yml): installed here, pinned.
-      GH_VERSION: 2.103.3
-      GH_SHA256: 4c806978ffce1cec70853302a56d70ac6da4f19bae7adca4e1a8ab00633dd91d
+      GH_VERSION: 2.107.0
+      GH_SHA256: 3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270
       # cosign's release binary, checked against its SHA-256 as image.yml installs it.
-      COSIGN_VERSION: "3.0.6"
-      COSIGN_SHA256: c956e5dfcac53d52bcf058360d579472f0c1d2d9b69f55209e256fe7783f4c74
+      COSIGN_VERSION: "3.1.6"
+      COSIGN_SHA256: 318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6
     steps:
       - name: Check the inputs
         id: inputs

@@ -17,7 +17,7 @@ FROM registry.access.redhat.com/hi/nodejs:22@sha256:d995b21cb8a6a0b900aaf4f39815
 
 # The version the workflows pin (image.yml, image-check.yml, rust-ci.yml).
 FROM registry.access.redhat.com/hi/rust:1@sha256:be7060e2f8829b27498ef61ae43cb910e3f346a2e4a8f650ac30d44e6a5e90ec AS cargo-tools
-RUN cargo install --locked --root /out sccache@0.18.0
+RUN cargo install --locked --root /out sccache@0.21.0
 
 FROM registry.access.redhat.com/hi/rust:1@sha256:be7060e2f8829b27498ef61ae43cb910e3f346a2e4a8f650ac30d44e6a5e90ec
 

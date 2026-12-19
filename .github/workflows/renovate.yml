@@ -88,7 +88,7 @@ jobs:
     runs-on: ${{ fromJSON(vars.RUNS_ON || '"arc-openshift-k8s"') }}
     timeout-minutes: 120
     container:
-      image: ghcr.io/renovatebot/renovate:44.221.6@sha256:52454eae0bdcb51ddfecc39035e0fc2d97172751124049144e89d44343f6ae81
+      image: ghcr.io/renovatebot/renovate:44.264.1@sha256:a5f6f69c9e9ef45379f644816a029e852174eeba071a360c59e7731437245a52
     steps:
       - name: Check for the App
         id: app
@@ -106,7 +106,7 @@ jobs:
       - name: Mint the App's token
         id: token
         if: ${{ steps.app.outputs.ok == 'true' }}
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.app-client-id }}
           private-key: ${{ secrets.app-key }}
