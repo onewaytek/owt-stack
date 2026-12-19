@@ -353,11 +353,11 @@ mod tests {
     }
 
     async fn idp() -> Idp {
-        let private = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
-        let b64 = |b: Vec<u8>| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
+        let private = rsa::PrivateKey::new(&mut rand::rng(), 2048).unwrap();
+        let b64 = |b: Box<[u8]>| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
         let jwks = Arc::new(std::sync::Mutex::new(serde_json::json!({"keys": [{
             "kty": "RSA", "kid": "k1", "alg": "RS256", "use": "sig",
-            "n": b64(private.n().to_bytes_be()), "e": b64(private.e().to_bytes_be()),
+            "n": b64(private.n().to_be_bytes()), "e": b64(private.e().to_be_bytes()),
         }]})));
         let fetches = Arc::new(AtomicUsize::new(0));
         let (f, served) = (fetches.clone(), jwks.clone());
@@ -541,7 +541,7 @@ mod tests {
         let t = jsonwebtoken::encode(
             &h,
             &serde_json::json!({"sub": "x"}),
-            &EncodingKey::from_secret(b"pub"),
+            &EncodingKey::from_secret(b"pub").unwrap(),
         )
         .unwrap();
         let v = Verifier::new(reqwest::Client::new(), "i", "a", "http://127.0.0.1:9/jwks");

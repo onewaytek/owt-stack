@@ -34,7 +34,7 @@ jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundl
 http-body-util = "0.1"
 hyper = { version = "1.11", default-features = false }
 hyper-util = { version = "0.1.21", default-features = false }
-jsonwebtoken = { version = "11", default-features = false }
+jsonwebtoken = { version = "12", default-features = false }
 log = "0.4"
 metrics = { version = "0.24", default-features = false }
 metrics-exporter-prometheus = { version = "0.18", default-features = false }
@@ -51,7 +51,7 @@ redis = { version = "1.7", default-features = false, features = ["tokio-comp", "
 rustls = { version = "0.23", default-features = false, features = ["std", "aws-lc-rs"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form", "cookies"] }
 rlimit = "0.12"
-rsa = "0.9"
+rsa = "0.10"
 scraper = "0.29"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -73,10 +73,10 @@ unicode-normalization = "0.1"
 unicode-security = "0.1.2"
 url = "2.5"
 zeroize = "1"
-webauthn-rs = { version = "0.6.2", default-features = false, features = ["danger-allow-state-serialisation"] }
+webauthn-rs = { version = "0.6.3", default-features = false, features = ["danger-allow-state-serialisation"] }
 # A dev-dependency of owt-accounts only: SoftPasskey stands in for the browser in tests.
 # kanidm/webauthn-rs#604 concerns `authenticator_hashed.rs`, which `softpasskey` does not use.
-webauthn-authenticator-rs = { version = "0.6.2", default-features = false, features = ["softpasskey"] }
+webauthn-authenticator-rs = { version = "0.6.3", default-features = false, features = ["softpasskey"] }
 
 owt-web = { path = "crates/owt-web" }
 owt-runtime = { path = "crates/owt-runtime" }
@@ -169,8 +169,6 @@ opt-level = 3
 [profile.dev.package.ed25519-dalek]
 opt-level = 3
 [profile.dev.package.rsa]
-opt-level = 3
-[profile.dev.package.num-bigint-dig]
 opt-level = 3
 [profile.dev.package.crypto-bigint]
 opt-level = 3
