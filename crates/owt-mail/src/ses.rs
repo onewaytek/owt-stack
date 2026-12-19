@@ -200,8 +200,15 @@ fn hmac(key: &[u8], data: &[u8]) -> Vec<u8> {
     mac.finalize().into_bytes().to_vec()
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
+
 fn sha256_hex(data: &[u8]) -> String {
-    hex::encode(Sha256::digest(data))
+    hex(&Sha256::digest(data))
 }
 
 /// The signing key for `date` (`YYYYMMDD`).
@@ -243,7 +250,7 @@ fn authorization(
         "AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}",
         sha256_hex(canonical.as_bytes())
     );
-    let signature = hex::encode(hmac(&signing_key(c, date), to_sign.as_bytes()));
+    let signature = hex(&hmac(&signing_key(c, date), to_sign.as_bytes()));
     format!(
         "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed_headers}, Signature={signature}",
         c.access_key
@@ -253,6 +260,15 @@ fn authorization(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hex_output_is_lower_case_and_zero_padded() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(hex(&[0x00, 0x0a, 0xff]), "000aff");
+    }
 
     const SECRET: &str = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";
 
@@ -265,7 +281,7 @@ mod tests {
             service: "iam",
         };
         assert_eq!(
-            hex::encode(signing_key(&c, "20120215")),
+            hex(&signing_key(&c, "20120215")),
             "f4780e2d9f65fa895f9c67b32ce1baf0b0d8a43505a000a1a9e090d414db404d"
         );
     }
