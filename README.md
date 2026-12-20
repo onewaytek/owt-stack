@@ -35,7 +35,7 @@ Outside the crates:
 | `.github/workflows/requeue-rc.yml` | reusable: re-run a PR's promotion that was cancelled while waiting or refused because `rc` moved |
 | `.github/workflows/pin-releases.yml` | reusable, called on a schedule by the deployments repository: pin the newest verified release of each app in ghcr through a pull request, which merges itself for rc environments and waits for the owner for production ("Deploying with GitOps") |
 | `.github/workflows/actions-cleanup.yml` | reusable: delete the `image-layer` artifacts of an app's completed image runs, so they stop counting against the Actions storage ("Actions storage") |
-| `.github/workflows/ghcr-prune.yml` | reusable, a dry run unless told to delete: remove the app's untagged ghcr versions and all but its newest rc versions, never a release, a floating tag or a digest the deployments repository pins ("Actions storage") |
+| `.github/workflows/ghcr-prune.yml` | reusable, a dry run unless told to delete: remove the app's untagged ghcr versions, old rcs and old releases, never a floating tag, a recent rc, a newest release or a digest the deployments repository pins on any branch ("Actions storage") |
 | `renovate/default.json` | the Renovate preset an app extends: `fix(deps)` pull requests to `main` for its crates, npm packages and owt-stack release pins, a monthly `ci(deps)` one for its action pins, and the base images below ("Dependency updates") |
 | `renovate/base-images.json` | a Renovate preset `default.json` extends: the base images pinned by digest in the Dockerfile and the `base-image` input, grouped, digest-only bumps automerged after 24 hours; in owt-stack, the `hi/rust` digest of `rust-toolchain.toml`, whose bump also sets the channel ("Toolchain") |
 | `.github/workflows/renovate.yml` | reusable: run the self-hosted Renovate on the ARC runners over the repositories its GitHub App is installed on ("Dependency updates") |
@@ -7433,8 +7433,9 @@ second finds it gone), any other error fails the job, and its jobs queue per rep
 and run id without cancelling one another. The prune refuses to delete when the
 deployments checkout yields no pins (no digest and no `version:` tag): with
 `delete: true` it fails with "pins read: 0 digests", and a dry run warns and proceeds.
-It also reads the `version:` of each `apps/*/*/image.yaml`, so an rc a pin names by
-tag, not digest, keeps the version carrying that tag. Digests and `version:` tags in
+It reads every branch of the deployments repository, not only the default one, and the
+`version:` of each `apps/*/*/image.yaml`, so a release or an rc a pin names by tag, not
+digest, keeps the version carrying that tag. Digests and `version:` tags in
 the diffs of the deployments repository's open pull requests (pins in flight, rollback
 targets) are pins too, so the deployments app needs `pull requests: read` beside
 `contents: read`; a deletion run that cannot list them fails. A manifest it cannot read
@@ -7444,11 +7445,14 @@ that has since gained a kept tag is skipped. Only the `ghcr-delete` job holds
 `packages: write`; the pull request and the schedule run read-only.
 
 The prune deletes untagged versions and versions tagged only `scan-<run>` older than a
-day, rc versions but the newest 10 of each variant (`keep-rc`), and cosign signature
-versions whose image is gone. It never deletes a version with any other tag (a
-release, `latest`, `rc`, `X.Y`, a test tag), a digest named anywhere in the
-deployments repository's default branch (read with a contents-read token from
-`DEPLOY_APP_CLIENT_ID`), or what a kept version needs: an index's children, its signature
+day, rc versions but the newest 10 of each variant (`keep-rc`) and any younger than 14
+days (`keep-rc-days`), release versions (tagged only `X.Y.Z`, a variant suffix such as
+`-hsm` counted apart) but the newest 10 of each variant (`keep-releases`), and cosign
+signature versions whose image is gone. It never deletes a version with any other tag
+(`latest`, `rc`, `X.Y`, a test tag: a floating tag is on what it points at now), a digest
+named anywhere in the deployments repository, on any branch or in an open pull request
+(read with a contents-read token from `DEPLOY_APP_CLIENT_ID`), so a release an
+environment runs stays however old it is, or what a kept version needs: an index's children, its signature
 and attestation, a manifest whose `subject` it is. It lists what it would delete in the
 job summary and deletes only with `delete: true`: leave the schedule a dry run until a
 listing has been read, then run it from `workflow_dispatch` with `delete` ticked (or set
