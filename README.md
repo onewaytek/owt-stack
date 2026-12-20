@@ -5528,7 +5528,9 @@ enqueue.
   about 10 s, capped at an hour). After the last attempt, or when the handler returns
   `JobError::permanent(..)`, the job is **dead**: kept with its payload and last error
   for `Queue::dead`, `Queue::redrive` (queued again with fresh attempts) or
-  `Queue::discard_dead`.
+  `Queue::discard_dead`. `redrive_in(&mut tx, id)` and `discard_dead_in(&mut tx, id)`
+  do the same inside the app's own transaction, so a change and its audit row commit
+  together.
 - **The worker** polls: it claims while it has free slots (`concurrency`) and, after
   a claim that finds nothing due, waits `Worker::poll` (default 5 s) before claiming
   again. A job that becomes due, a freshly enqueued one included, may therefore wait
@@ -5574,6 +5576,13 @@ let job = Job::json(&SendReminder { appointment: 42 })?
     .key("reminder:42")
     .delay(Duration::from_hours(23));
 reminders.enqueue_in(&mut tx, job).await?;
+tx.commit().await?;
+
+// Redriving a dead job together with the app's own audit row.
+# let dead_job_id = 7_i64;
+let mut tx = pool.begin().await?;
+reminders.redrive_in(&mut tx, dead_job_id).await?;
+// ... insert the audit row on `&mut *tx` here ...
 tx.commit().await?;
 
 let shutdown = CancellationToken::new();
