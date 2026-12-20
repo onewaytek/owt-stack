@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.20.2](https://github.com/onewaytek/owt-stack/compare/v0.20.1...v0.20.2) (2026-12-20)
+
+
+### Features
+
+* **ci:** ghcr-prune keeps pins on every branch, recent rcs and the newest releases ([#472](https://github.com/onewaytek/owt-stack/issues/472)) ([0dc0e47](https://github.com/onewaytek/owt-stack/commit/0dc0e47a28e2961e1d4e700fcdd7fcb29369392f))
+* **runtime:** redrive and discard dead jobs inside a caller's transaction ([#470](https://github.com/onewaytek/owt-stack/issues/470)) ([708228d](https://github.com/onewaytek/owt-stack/commit/708228d2a7d9d5e91c52f8a9f7d3e7da8d643fb1))
+* **web:** add ui::Confirm, a confirmation step for destructive POSTs ([#471](https://github.com/onewaytek/owt-stack/issues/471)) ([8351e0a](https://github.com/onewaytek/owt-stack/commit/8351e0ad319dd3adbafb5d289ef4b461cffcd4a9))
+
+
+### Bug Fixes
+
+* **runtime:** collect process metrics from /proc/self ([#473](https://github.com/onewaytek/owt-stack/issues/473)) ([7e67f50](https://github.com/onewaytek/owt-stack/commit/7e67f50a7f7ed344980e9e641041d63eb80a45ee))
+
 ## [0.20.1](https://github.com/onewaytek/owt-stack/compare/v0.20.0...v0.20.1) (2026-12-19)
 
 
