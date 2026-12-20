@@ -5,7 +5,7 @@ Rust, Axum, SQLx on Postgres, Redis, Askama, htmx and Tailwind, deployed to Open
 
 | Crate | What an app gets |
 |---|---|
-| `owt-web` | the handler error type and its HTTP mapping; tokenless cross-origin protection; typed sessions sealed in an encrypted cookie; flash messages; the request as page chrome reads it; htmx fragments at their own URLs; fingerprinted static URLs; `Cache-Control` as a typed policy; security headers and a nonce-based content security policy; a response deadline and body cap; safe `?next=` redirects and http(s)-only links people supply; preference cookies (an allowed set, `Secure`, apart from the session's); the client's address behind proxies; htmx extractors (re-exported `axum-htmx`); SSE framing; pager and text helpers; shared page components (alerts, form fields, pagination, an error body) styled by semantic tokens |
+| `owt-web` | the handler error type and its HTTP mapping; tokenless cross-origin protection; typed sessions sealed in an encrypted cookie; flash messages; the request as page chrome reads it; htmx fragments at their own URLs; fingerprinted static URLs; `Cache-Control` as a typed policy; security headers and a nonce-based content security policy; a response deadline and body cap; safe `?next=` redirects and http(s)-only links people supply; preference cookies (an allowed set, `Secure`, apart from the session's); the client's address behind proxies; htmx extractors (re-exported `axum-htmx`); SSE framing; pager and text helpers; shared page components (alerts, form fields, pagination, a destructive-action confirmation, an error body) styled by semantic tokens |
 | `owt-runtime` | configuration from the environment; logging (JSON in production) and OTLP export (feature `otel`); Prometheus (feature `metrics`, default); a Redis read-through cache that never fails a request (feature `redis`); background jobs on every replica, on one at a time or on a Redis lease's holder (feature `redis`), at UTC boundaries or a local hour, on an injectable `owt_time::Clock`; the Postgres pool with every session pinned to UTC, migrations under an advisory lock, and the database's clock for outcome-deciding comparisons; serving with graceful shutdown |
 | `owt-auth` | sign-in throttling by address and account; a guard for anonymous forms (honeypot, Turnstile, a budget per address); Argon2id hashing off the runtime with bounded concurrency and a decoy check for unknown accounts; OAuth 2 sign-in with PKCE (Google, Discord, Twitch, any OIDC); JWT bearer verification against a JWKS |
 | `owt-accounts` | the `accounts` table and its migration; create and authenticate (decoy check, rehash, username or email); sessions revoked by epoch (sign out everywhere, password change, deactivation); the `Signed`, `Staff` and `Maybe` extractors over one load per request; provider identities linked to accounts; local and system accounts an app reaches by a key of its own, with no password; one-time sign-in links, and the addresses an account has proven by one (`confirmed_emails`); roles (user, staff, and the app's own, with the `Holds<R>` extractor); the staff accounts admin; the operator's account commands as a clap subcommand (feature `cli`); sign-in with a provider (routes, configuration, buttons, connections) |
@@ -5730,6 +5730,37 @@ assert!(html.contains(r#"href="/people""#)); // page 1 has one URL, not `/people
 // The body of a 404 or 500, for the app's error shell (see `error_pages`).
 let body = ErrorBody::for_status(axum::http::StatusCode::NOT_FOUND).render()?;
 assert!(body.contains("<h1>Page not found</h1>"));
+# Ok(()) }
+```
+
+**Confirming a destructive POST.** `ui::Confirm` is the page between a link and the
+deed: a heading, a sentence on what will happen, and a form that posts only when the
+person presses the button, with a link back that changes nothing. It runs no script.
+The app serves it from a GET and does the work in the POST; `hidden` carries the values
+the POST needs. It adds no token: cross-origin posts are refused by the `CrossOrigin`
+layer. It is styled by `owt-confirm*` and `owt-button*`, over the same tokens.
+
+```rust
+# fn main() -> askama::Result<()> {
+use askama::Template;
+use owt_web::ui::Confirm;
+
+#[derive(Template)]
+#[template(source = r#"<main>{{ confirm }}</main>"#, ext = "html")]
+struct DeleteTerm<'a> {
+    confirm: Confirm<'a>,
+}
+
+// GET /terms/7/delete renders this; the app's POST handler at the same URL deletes.
+let page = DeleteTerm {
+    confirm: Confirm::new("/terms/7/delete", "Delete \"Spring term\"?", "/terms/7")
+        .detail("Its lessons go too. This cannot be undone.")
+        .labels("Delete", "Keep it")
+        .hidden(&[("next", "/terms")]),
+};
+let html = page.render()?;
+assert!(html.contains(r#"method="post" action="/terms/7/delete""#));
+assert!(html.contains(r#"<a class="owt-button owt-button-quiet" href="/terms/7">Keep it</a>"#));
 # Ok(()) }
 ```
 
