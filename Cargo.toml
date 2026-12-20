@@ -38,7 +38,6 @@ jsonwebtoken = { version = "12", default-features = false }
 log = "0.4"
 metrics = { version = "0.25", default-features = false }
 metrics-exporter-prometheus = { version = "0.19", default-features = false }
-metrics-process = "2.4"
 opentelemetry = "0.33"
 opentelemetry-otlp = { version = "0.33", features = ["grpc-tonic", "tls-aws-lc", "tls-roots", "tls-webpki-roots"] }
 opentelemetry_sdk = { version = "0.33", features = ["rt-tokio"] }
