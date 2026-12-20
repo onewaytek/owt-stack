@@ -245,6 +245,42 @@ async fn failures_retry_then_die_and_can_be_redriven() {
 }
 
 #[tokio::test]
+async fn redrive_in_and_discard_dead_in_follow_the_callers_transaction() {
+    let Some(db) = Db::new().await else { return };
+    let q = Queue::new(db.pool.clone(), "mail").unwrap();
+    let a = q
+        .enqueue(Job::bytes(vec![1]).max_attempts(1))
+        .await
+        .unwrap();
+    let b = q
+        .enqueue(Job::bytes(vec![2]).max_attempts(1))
+        .await
+        .unwrap();
+    for c in q.claim(2).await.unwrap() {
+        q.fail(&c, &anyhow::anyhow!("x").into()).await.unwrap();
+    }
+
+    // Rolled back: both jobs stay dead.
+    let mut tx = db.pool.begin().await.unwrap();
+    assert!(q.redrive_in(&mut tx, a.id).await.unwrap());
+    assert_eq!(q.discard_dead_in(&mut tx, Some(b.id)).await.unwrap(), 1);
+    tx.rollback().await.unwrap();
+    assert_eq!(db.state(a.id).await.0, "dead");
+    assert_eq!(db.state(b.id).await.0, "dead");
+
+    // Committed: the redrive and the discard both took effect.
+    let mut tx = db.pool.begin().await.unwrap();
+    assert!(q.redrive_in(&mut tx, a.id).await.unwrap());
+    assert!(!q.redrive_in(&mut tx, a.id).await.unwrap());
+    assert_eq!(q.discard_dead_in(&mut tx, None).await.unwrap(), 1);
+    tx.commit().await.unwrap();
+    assert_eq!(db.state(a.id).await.0, "queued");
+    assert_eq!(q.dead(10).await.unwrap().len(), 0);
+    assert_eq!(q.claim(10).await.unwrap().len(), 1);
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn a_retry_waits_out_its_backoff() {
     let Some(db) = Db::new().await else { return };
     let q = Queue::new(db.pool.clone(), "mail").unwrap().retry(Retry {

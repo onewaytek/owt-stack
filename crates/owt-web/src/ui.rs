@@ -217,6 +217,89 @@ impl<'a> Field<'a> {
     }
 }
 
+/// A confirmation step for a destructive POST: a heading, a sentence saying what will
+/// happen, and a form that posts to `action` only when the person presses the button,
+/// with a way back that changes nothing. The app serves it from a GET and does the
+/// work in the POST; nothing here asks the browser to run script.
+///
+/// `hidden` carries the values the POST needs (an id, a `next` address) as hidden
+/// inputs. The page repeats no token: protection against cross-origin posts is the
+/// app's [`CrossOrigin`](crate::csrf::CrossOrigin) layer.
+#[derive(Template, Clone, Debug)]
+#[template(
+    source = r#"<section class="owt-confirm" role="alertdialog" aria-labelledby="owt-confirm-title" aria-describedby="owt-confirm-detail">
+<h1 class="owt-confirm-title" id="owt-confirm-title">{{ title }}</h1>
+<p class="owt-confirm-detail" id="owt-confirm-detail">{{ detail }}</p>
+<form class="owt-confirm-form" method="post" action="{{ action }}">
+{% for (n, v) in hidden %}<input type="hidden" name="{{ n }}" value="{{ v }}">
+{% endfor %}<div class="owt-confirm-actions">
+<button class="owt-button owt-button-danger" type="submit" autofocus>{{ confirm_label }}</button>
+<a class="owt-button owt-button-quiet" href="{{ cancel_href }}">{{ cancel_label }}</a>
+</div>
+</form>
+</section>
+"#,
+    ext = "html"
+)]
+#[non_exhaustive]
+pub struct Confirm<'a> {
+    /// Where the form posts.
+    pub action: &'a str,
+    /// The heading: the question, such as `Delete "Spring term"?`.
+    pub title: &'a str,
+    /// One sentence on what will happen, and whether it can be undone.
+    pub detail: &'a str,
+    /// The button that does it.
+    pub confirm_label: &'a str,
+    /// The link that backs out.
+    pub cancel_label: &'a str,
+    /// Where the way back goes.
+    pub cancel_href: &'a str,
+    /// Hidden inputs as `(name, value)` pairs, in order.
+    pub hidden: &'a [(&'a str, &'a str)],
+}
+impl HtmlSafe for Confirm<'_> {}
+
+impl<'a> Confirm<'a> {
+    /// A confirmation of `title` that posts to `action`, with English button words and
+    /// a way back to `cancel_href`.
+    #[must_use]
+    pub fn new(action: &'a str, title: &'a str, cancel_href: &'a str) -> Self {
+        Self {
+            action,
+            title,
+            detail: "",
+            confirm_label: "Confirm",
+            cancel_label: "Cancel",
+            cancel_href,
+            hidden: &[],
+        }
+    }
+
+    /// The sentence under the heading.
+    #[must_use]
+    pub fn detail(mut self, detail: &'a str) -> Self {
+        self.detail = detail;
+        self
+    }
+
+    /// The words of the two choices, for a page in another language or a plainer verb
+    /// (`Delete`).
+    #[must_use]
+    pub fn labels(mut self, confirm: &'a str, cancel: &'a str) -> Self {
+        self.confirm_label = confirm;
+        self.cancel_label = cancel;
+        self
+    }
+
+    /// Hidden inputs the POST needs.
+    #[must_use]
+    pub fn hidden(mut self, hidden: &'a [(&'a str, &'a str)]) -> Self {
+        self.hidden = hidden;
+        self
+    }
+}
+
 /// What one thing in a pager's row is. A kind may be added without a breaking release, so a
 /// template's `{% match %}` on it (or a `match` in code) ends with a `_` arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -743,6 +826,61 @@ mod tests {
             ["/items", "/items", "/items?page=3", "/items?page=3"],
             "page 1 is the page, never the bare fragment: {html}"
         );
+    }
+
+    #[test]
+    fn a_confirmation_posts_only_from_its_button_and_backs_out_by_a_link() {
+        let html = Confirm::new("/terms/7/delete", "Delete \"Spring\"?", "/terms/7")
+            .detail("This cannot be undone.")
+            .labels("Delete", "Keep it")
+            .hidden(&[("id", "7"), ("next", "/terms?a=1&b=2")])
+            .render()
+            .unwrap();
+        assert!(
+            html.contains(
+                r#"<form class="owt-confirm-form" method="post" action="/terms/7/delete">"#
+            ),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<input type="hidden" name="id" value="7">"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"name="next" value="/terms?a=1&#38;b=2""#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"type="submit" autofocus>Delete</button>"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<a class="owt-button owt-button-quiet" href="/terms/7">Keep it</a>"#),
+            "{html}"
+        );
+        assert!(html.contains("Delete &#34;Spring&#34;?</h1>"), "{html}");
+        assert!(html.contains("This cannot be undone."), "{html}");
+        // The way back is a link, never a second submit.
+        assert_eq!(html.matches("type=\"submit\"").count(), 1, "{html}");
+    }
+
+    #[test]
+    fn a_confirmation_escapes_what_the_app_passes_and_has_english_defaults() {
+        let html = Confirm::new("/x\"><script>", "<b>Sure?</b>", "/back\"")
+            .hidden(&[("n\"", "<v>")])
+            .render()
+            .unwrap();
+        assert!(
+            !html.contains("<script>") && !html.contains("<b>"),
+            "{html}"
+        );
+        assert!(!html.contains("value=\"<v>"), "{html}");
+        assert!(
+            html.contains(">Confirm</button>") && html.contains(">Cancel</a>"),
+            "{html}"
+        );
+        let bare = Confirm::new("/x", "Sure?", "/").render().unwrap();
+        assert!(!bare.contains("type=\"hidden\""), "{bare}");
     }
 
     #[test]
