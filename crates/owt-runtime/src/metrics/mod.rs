@@ -14,6 +14,8 @@ use axum::response::{IntoResponse, Response};
 use metrics::{gauge, histogram};
 use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
 
+mod process;
+
 /// Request-sized latencies: 1 ms to 10 s.
 pub const LATENCY_BUCKETS: &[f64] = &[
     0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
@@ -42,7 +44,7 @@ pub fn install(overrides: &[(&str, &[f64])], describe: impl FnOnce()) -> &'stati
             .install_recorder()
             .expect("no other metrics recorder is installed");
         describe();
-        metrics_process::Collector::default().describe();
+        process::describe();
         handle
     })
 }
@@ -195,7 +197,7 @@ where
             let sample = sample.clone();
             async move {
                 sample();
-                metrics_process::Collector::default().collect();
+                process::collect();
                 (
                     [(
                         axum::http::header::CONTENT_TYPE,
@@ -344,6 +346,42 @@ mod tests {
             .unwrap();
         let clash = spawn_listener(taken, || {}).await.unwrap_err();
         assert_eq!(clash.kind(), std::io::ErrorKind::AddrInUse);
+        task.abort();
+    }
+
+    /// The guard against a `metrics` bump that splits the recorder: what a scrape
+    /// renders carries the process series, because they are recorded to the recorder
+    /// `install` set.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_scrape_renders_the_process_series() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        install(&[], || {});
+        let (addr, task) = spawn_listener("127.0.0.1:0".parse().unwrap(), || {})
+            .await
+            .unwrap();
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream
+            .write_all(b"GET /metrics HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut out = String::new();
+        stream.read_to_string(&mut out).await.unwrap();
+        for name in [
+            "process_cpu_seconds_total",
+            "process_resident_memory_bytes",
+            "process_virtual_memory_bytes",
+            "process_open_fds",
+            "process_max_fds",
+            "process_start_time_seconds",
+            "process_threads",
+        ] {
+            assert!(
+                out.contains(&format!("\n{name} ")),
+                "{name} missing from:\n{out}"
+            );
+        }
         task.abort();
     }
 
