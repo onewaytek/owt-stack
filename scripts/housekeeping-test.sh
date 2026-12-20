@@ -5,7 +5,9 @@
 # only image.yml jobs that read the layer; ghcr-prune.yml's "Read the
 # pins" step fails a deletion run (and warns on a dry run) when the deployments checkout
 # yields no pins, reads digest and `version:` pins, and its tag resolution protects the
-# version carrying a pinned tag. `just templates` runs it; it needs bash 4, jq and sed.
+# version carrying a pinned tag, pins come from every branch, and the Prune step's dry run
+# lists old releases and rcs but not pinned, newest or recent ones. `just templates` runs it;
+# it needs bash 4, git, jq and sed.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -177,6 +179,83 @@ JSON
 : >"$work/tmp/ghcr-prune/pins"
 (cd "$work" && work="$work/tmp/ghcr-prune" bash "$work/resolve.sh")
 check "prune: a pinned rc tag resolves to its digest only" "$(cat "$work/tmp/ghcr-prune/pins")" "$d1"
+
+# --- ghcr-prune.yml: pins on every branch of the deployments repository ----------
+d3=sha256:$(printf '3%.0s' {1..64})
+rm -rf "$work/ws" "$work/tmp" "$work/origin" "$work/seed"; mkdir -p "$work/ws" "$work/tmp" "$work/seed/apps/x/prod"
+(
+  cd "$work/seed" && git init -q -b main . && git config user.email t@t && git config user.name t
+  printf 'image:\n  digest: %s\n  version: 1.2.3\n' "$d1" >apps/x/prod/image.yaml
+  git add . && git commit -qm main
+  git switch -q -c other && printf 'image:\n  digest: %s\n  version: 1.4.0-rc.2\n' "$d3" >apps/x/prod/image.yaml
+  git commit -qam other && git switch -q main
+  git clone -q --bare . "$work/origin"
+)
+git clone -q "$work/origin" "$work/ws/deployments"
+git -C "$work/ws/deployments" fetch -q origin '+refs/heads/*:refs/remotes/origin/*'
+run_pins true
+check "prune: a digest on another branch is a pin" "$(grep -c "$d3" "$work/tmp/ghcr-prune/pins")" 1
+check "prune: a version on another branch is a pin tag" "$(grep -c '^1.4.0-rc.2$' "$work/tmp/ghcr-prune/pin-tags")" 1
+check "prune: the default branch's pin is still read" "$(grep -c "$d1" "$work/tmp/ghcr-prune/pins")" 1
+
+# --- ghcr-prune.yml: Prune classification, a dry run over a fake registry ---------
+step "$wf/ghcr-prune.yml" "Prune" >"$work/prune.sh"
+[ -s "$work/prune.sh" ] || { echo "no prune script found" >&2; exit 1; }
+mkdir -p "$work/pbin"
+cat >"$work/pbin/curl" <<'CURL'
+#!/usr/bin/env bash
+# The package's versions from $VERSIONS (page 1; an empty page after), a registry token,
+# and an empty manifest for any digest. A DELETE is recorded in $DELETED_LOG.
+url="${*: -1}"; method=GET; prev=""
+for a in "$@"; do [ "$prev" = -X ] && method=$a; prev=$a; done
+case "$method $url" in
+  DELETE*) echo "$url" >>"$DELETED_LOG" ;;
+  *page=1) cat "$VERSIONS" ;;
+  *page=*) echo '[]' ;;
+  *ghcr.io/token*) echo '{"token":"t"}' ;;
+  *manifests/*) echo '{}' ;;
+  *) cat "$VERSIONS" | jq -c --arg id "${url##*/}" '.[] | select((.id|tostring) == $id)' ;;
+esac
+CURL
+chmod +x "$work/pbin/curl"
+ago() { date -u -d "$1 days ago" +%Y-%m-%dT%H:%M:%SZ; }
+dg() { printf 'sha256:%064d' "$1"; }
+ver() { # id days-ago tag...
+  local id=$1 days=$2; shift 2
+  jq -nc --argjson id "$id" --arg d "$(dg "$id")" --arg c "$(ago "$days")" --args \
+    '{id: $id, name: $d, created_at: $c, metadata: {container: {tags: $ARGS.positional}}}' "$@"
+}
+{
+  ver 1 200 1.0.0; ver 2 190 1.0.1; ver 3 180 1.0.2; ver 4 170 1.0.3; ver 5 160 1.0.4 1.0 latest
+  ver 6 150 1.0.5; ver 7 100 1.0.0-hsm; ver 8 99 1.0.1-hsm
+  ver 10 90 1.1.0-rc.1; ver 11 80 1.1.0-rc.2; ver 12 3 1.1.0-rc.3; ver 13 1 1.1.0-rc.4
+  ver 14 90 1.1.0-rc.1-hsm
+  ver 20 90; ver 21 0 ; ver 22 90 scan-5
+} | jq -s . >"$work/versions.json"
+echo "$(dg 2)" >"$work/prune-pins"   # 1.0.1 is deployed
+run_prune() { # $1 = delete; the rest are overrides of KEEP_RELEASES
+  rm -rf "$work/ptmp" "$work/deleted.log"; mkdir -p "$work/ptmp/ghcr-prune"
+  cp "$work/prune-pins" "$work/ptmp/ghcr-prune/pins"; : >"$work/ptmp/ghcr-prune/pin-tags"
+  (cd "$work" && PATH="$work/pbin:$PATH" VERSIONS="$work/versions.json" DELETED_LOG="$work/deleted.log" \
+    TOKEN=t OWNER=o PACKAGE=myapp KEEP_RC=1 KEEP_RC_DAYS=14 KEEP_RELEASES="${KEEP_RELEASES:-2}" \
+    MIN_AGE_HOURS=24 DELETE="$1" PINS=true RUNNER_TEMP="$work/ptmp" GITHUB_OUTPUT="$work/ghout" \
+    GITHUB_STEP_SUMMARY="$work/summary" bash "$work/prune.sh" >"$work/pout" 2>&1)
+}
+cands() { jq -r '[.[].id] | sort | map(tostring) | join(" ")' "$work/ptmp/ghcr-prune/candidates.json"; }
+: >"$work/ghout"
+rc=0; run_prune false || { rc=$?; cat "$work/pout"; }
+check "prune: the dry run succeeds" "$rc" 0
+# Releases 1..4 and 6 are plain releases (5 carries latest): newest 2 = 4, 6 kept; 2 is pinned.
+# -hsm: 7 and 8 are one variant, both within its newest 2. Rcs: newest 1 = 13, 12 is recent,
+# 14 is the only -hsm rc. Untagged 20 and scan 22 are old; 21 is young.
+check "prune: releases past keep-releases, old rcs, old untagged and scan are listed" \
+  "$(cands)" "1 3 10 11 20 22"
+check "prune: a dry run deletes nothing" "$(cat "$work/deleted.log" 2>/dev/null || true)" ""
+rc=0; KEEP_RELEASES=10 run_prune false || rc=$?
+check "prune: a larger keep-releases keeps the old releases" "$(cands)" "10 11 20 22"
+rc=0; run_prune true || rc=$?
+check "prune: a deletion run deletes exactly the candidates" \
+  "$(sed 's|.*/||' "$work/deleted.log" | sort -n | paste -sd' ')" "1 3 10 11 20 22"
 
 [ "$fails" -eq 0 ] || { echo "$fails failed" >&2; exit 1; }
 echo "housekeeping tests passed"

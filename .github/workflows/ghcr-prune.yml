@@ -9,24 +9,28 @@ name: ghcr prune
 #   - untagged versions (a crane push before its tags, a buildx child, an old
 #     signature) older than `min-age-hours`;
 #   - rc versions (X.Y.Z-rc.N, with a variant suffix such as -hsm counted apart) but
-#     the newest `keep-rc` of each variant;
+#     the newest `keep-rc` of each variant and any younger than `keep-rc-days`;
+#   - release versions (tagged only X.Y.Z, with an optional variant suffix, counted
+#     apart) but the newest `keep-releases` of each variant;
 #   - versions tagged only `scan-<run>` (the docker builder's image that failed its
 #     scan) older than `min-age-hours`;
 #   - cosign's `sha256-<hex>.sig`/`.att` versions whose image is deleted or gone.
 #
 # What it never deletes:
-#   - a version with any other tag: a release (X.Y.Z), `latest`, `rc`, X.Y, X, a test
-#     tag;
-#   - a digest named anywhere in `deployments-repo`'s default branch or in the diff of
-#     one of its open pull requests (a GitOps pin, one in flight, a rollback target),
+#   - a version with any other tag: `latest`, `rc`, X.Y, X, a test tag (a floating tag
+#     is on the version it points at now);
+#   - a digest named anywhere in `deployments-repo`, on any of its branches, or in the
+#     diff of one of its open pull requests (a GitOps pin, one in flight, a rollback
+#     target), so a release or an rc an environment runs is kept whatever its age,
 #     read with a token minted from DEPLOY_APP_CLIENT_ID/DEPLOY_APP_KEY for contents: read and
 #     pull requests: read on that repository alone;
 #   - what a kept version needs: an image index's children, its cosign signature and
 #     attestation versions (and their children), and any manifest whose `subject` is
 #     a kept digest.
 # With `delete: true` it fails when the checkout yields no pins at all (no digest and no
-# `version:` tag), and a dry run warns. A pin that names an rc by tag (`version:` in an
-# `apps/*/*/image.yaml`) protects the version carrying that tag, as a digest pin does.
+# `version:` tag), and a dry run warns. A pin that names a release or an rc by tag
+# (`version:` in an `apps/*/*/image.yaml`) protects the version carrying that tag, as a
+# digest pin does.
 # A manifest it cannot read for a kept digest stops the run before any deletion. With
 # `deployments-repo` set and no DEPLOY_APP_CLIENT_ID secret, a dry run warns that it read no
 # pins and a deletion run fails.
@@ -60,6 +64,14 @@ on:
         default: ""
       keep-rc:
         description: The newest rc versions kept, per variant.
+        type: number
+        default: 10
+      keep-rc-days:
+        description: Rc versions younger than this many days are kept, whatever their rank.
+        type: number
+        default: 14
+      keep-releases:
+        description: The newest release versions kept, per variant.
         type: number
         default: 10
       min-age-hours:
@@ -138,7 +150,7 @@ jobs:
           repository: ${{ inputs.deployments-repo }}
           token: ${{ steps.token.outputs.token }}
           path: deployments
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Read the pins
@@ -162,6 +174,18 @@ jobs:
               's/^[[:space:]]*version:[[:space:]]*["'"'"']?([^"'"'"'[:space:]#]+).*/\1/p' {} + \
               | sort -u > "$work/pin-tags" || true
           fi
+          # Every branch of the deployments repository (a pin deployed from a branch, an
+          # environment ahead of main): its digests and `version:` tags too.
+          branches=0
+          if git -C deployments rev-parse --git-dir > /dev/null 2>&1; then
+            for ref in $(git -C deployments for-each-ref --format='%(refname)' refs/remotes/origin); do
+              git -C deployments grep -hoE 'sha256:[a-f0-9]{64}' "$ref" -- apps >> "$work/pins" || true
+              git -C deployments grep -hE '^[[:space:]]*version:' "$ref" -- 'apps/*/*/image.yaml' \
+                | sed -E 's/^[[:space:]]*version:[[:space:]]*["'"'"']?([^"'"'"'[:space:]#]+).*/\1/' >> "$work/pin-tags" || true
+              branches=$((branches + 1))
+            done
+          fi
+          echo "branches read: ${branches}"
           # Open pull requests to the deployments repository: pins in flight and rollback
           # targets. The changed lines of each diff name digests and `version:` tags.
           prs=0
@@ -207,6 +231,8 @@ jobs:
           OWNER: ${{ github.repository_owner }}
           PACKAGE: ${{ steps.inputs.outputs.package }}
           KEEP_RC: ${{ inputs.keep-rc }}
+          KEEP_RC_DAYS: ${{ inputs.keep-rc-days }}
+          KEEP_RELEASES: ${{ inputs.keep-releases }}
           MIN_AGE_HOURS: ${{ inputs.min-age-hours }}
           DELETE: ${{ inputs.delete }}
           PINS: ${{ steps.inputs.outputs.pins }}
@@ -215,6 +241,8 @@ jobs:
           set -euo pipefail
           fail() { echo "::error::$*"; exit 1; }
           [[ $KEEP_RC =~ ^[0-9]+$ ]] || fail "keep-rc '$KEEP_RC' is not a whole number"
+          [[ $KEEP_RC_DAYS =~ ^[0-9]+$ ]] || fail "keep-rc-days '$KEEP_RC_DAYS' is not a whole number"
+          [[ $KEEP_RELEASES =~ ^[0-9]+$ ]] || fail "keep-releases '$KEEP_RELEASES' is not a whole number"
           [[ $MIN_AGE_HOURS =~ ^[0-9]+$ ]] || fail "min-age-hours '$MIN_AGE_HOURS' is not a whole number"
           owner="${OWNER,,}"
           work="$RUNNER_TEMP/ghcr-prune"; mkdir -p "$work"
@@ -252,28 +280,36 @@ jobs:
           [ -e "$work/pins" ] || : > "$work/pins"
           [ -e "$work/pin-tags" ] || : > "$work/pin-tags"
 
-          # Classify. kind: keep (another tag), rc, cosign, scan, untagged.
+          # Classify. kind: keep (another tag), release, rc, cosign, scan, untagged.
           now="$(date -u +%s)"
-          jq --argjson now "$now" --argjson age "$((MIN_AGE_HOURS * 3600))" --argjson keeprc "$KEEP_RC" '
+          jq --argjson now "$now" --argjson age "$((MIN_AGE_HOURS * 3600))" \
+             --argjson keeprc "$KEEP_RC" --argjson rcage "$((KEEP_RC_DAYS * 86400))" \
+             --argjson keeprel "$KEEP_RELEASES" '
             def rc: test("^v?[0-9]+\\.[0-9]+\\.[0-9]+-rc\\.[0-9]+(-[0-9A-Za-z]+)?$");
+            def rel: test("^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z]+)?$");
             def cosign: test("^sha256-[a-f0-9]{64}(\\.[a-z]+)?$");
             def scan: test("^scan-[0-9]+");
-            map(. + {young: (($now - (.created | fromdateiso8601)) < $age)}
+            def variant: [.tags[] | select(rc or rel)
+                | capture("^v?[0-9]+\\.[0-9]+\\.[0-9]+(-rc\\.[0-9]+)?(?<v>-[0-9A-Za-z]+)?$").v // ""] | first;
+            map(. + {young: (($now - (.created | fromdateiso8601)) < $age),
+                     recent: (($now - (.created | fromdateiso8601)) < $rcage)}
               | . + {kind: (
                   if (.tags | length) == 0 then "untagged"
-                  elif any(.tags[]; (rc or cosign or scan) | not) then "keep"
+                  elif any(.tags[]; (rel or rc or cosign or scan) | not) then "keep"
+                  elif any(.tags[]; rel) then "release"
                   elif any(.tags[]; rc) then "rc"
                   elif all(.tags[]; cosign) then "cosign"
                   else "scan" end)})
-            | (map(select(.kind == "rc")
-                | . + {variant: ([.tags[] | select(rc) | capture("-rc\\.[0-9]+(?<v>.*)$").v] | first)})
-               | group_by(.variant)
+            | (map(select(.kind == "rc" or .kind == "release") | . + {variant: variant})
+               | group_by([.kind, .variant])
                | map(sort_by(.created) | reverse | to_entries
-                     | map(.value + {newest: (.key < $keeprc)})) | add // []) as $rcs
-            | map(if .kind == "rc" then (. as $v | $rcs[] | select(.id == $v.id)) else . end)
+                     | map(.value + {rank: .key})) | add // []) as $ranked
+            | map(if .kind == "rc" or .kind == "release" then (. as $v | $ranked[] | select(.id == $v.id)) else . end)
             | map(. + {kept: (
                 if .kind == "keep" then "tag"
-                elif .kind == "rc" and .newest then "newest rc"
+                elif .kind == "release" and .rank < $keeprel then "newest release"
+                elif .kind == "rc" and .rank < $keeprc then "newest rc"
+                elif .kind == "rc" and .recent then "recent rc"
                 elif (.kind == "untagged" or .kind == "scan") and .young then "young"
                 else null end)})
           ' "$work/all.json" > "$work/classified.json"
@@ -352,8 +388,7 @@ jobs:
           {
             echo "### ghcr.io/${owner}/${PACKAGE}: ${n} of $(jq length "$work/all.json") versions to delete (${mode})"
             echo
-            echo "Kept: $(jq '[.[] | select(.kept == "tag")] | length' "$work/classified.json") tagged," \
-              "$(jq '[.[] | select(.kept == "newest rc")] | length' "$work/classified.json") newest rc," \
+            echo "Kept by rule: $(jq -r '[.[] | select(.kept)] | group_by(.kept) | map("\(.[0].kept) \(length)") | join(", ")' "$work/classified.json")," \
               "$(wc -l < "$work/pins") pinned digests read, $(wc -l < "$work/protected") digests protected in all."
             echo
             echo "By kind: $(jq -r 'group_by(.kind) | map("\(.[0].kind) \(length)") | join(", ")' "$work/candidates.json")"
@@ -369,7 +404,7 @@ jobs:
             # The tags now: a tag put on it since the listing keeps it.
             now_tags="$(gh_api "${api}/${id}" | jq -c '.metadata.container.tags // []')" \
               || fail "cannot re-read version ${id} after ${deleted} deletions"
-            if jq -e 'any(.[]; test("^v?[0-9]+\\.[0-9]+\\.[0-9]+-rc\\.[0-9]+(-[0-9A-Za-z]+)?$|^sha256-[a-f0-9]{64}(\\.[a-z]+)?$|^scan-[0-9]+") | not)' \
+            if jq -e 'any(.[]; test("^v?[0-9]+\\.[0-9]+\\.[0-9]+(-rc\\.[0-9]+)?(-[0-9A-Za-z]+)?$|^sha256-[a-f0-9]{64}(\\.[a-z]+)?$|^scan-[0-9]+") | not)' \
                  <<<"$now_tags" > /dev/null; then
               echo "skipping version ${id}: it is now tagged ${now_tags}"
               continue
