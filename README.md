@@ -5,7 +5,7 @@ Rust, Axum, SQLx on Postgres, Redis, Askama, htmx and Tailwind, deployed to Open
 
 | Crate | What an app gets |
 |---|---|
-| `owt-web` | the handler error type and its HTTP mapping; tokenless cross-origin protection; typed sessions sealed in an encrypted cookie; flash messages; the request as page chrome reads it; htmx fragments at their own URLs; fingerprinted static URLs; `Cache-Control` as a typed policy; security headers and a nonce-based content security policy; a response deadline and body cap; safe `?next=` redirects and http(s)-only links people supply; preference cookies (an allowed set, `Secure`, apart from the session's); the client's address behind proxies; htmx extractors (re-exported `axum-htmx`); SSE framing; pager and text helpers; shared page components (alerts, form fields, pagination, an error body) styled by semantic tokens |
+| `owt-web` | the handler error type and its HTTP mapping; tokenless cross-origin protection; typed sessions sealed in an encrypted cookie; flash messages; the request as page chrome reads it; htmx fragments at their own URLs; fingerprinted static URLs; `Cache-Control` as a typed policy; security headers and a nonce-based content security policy; a response deadline and body cap; safe `?next=` redirects and http(s)-only links people supply; preference cookies (an allowed set, `Secure`, apart from the session's); the client's address behind proxies; htmx extractors (re-exported `axum-htmx`); SSE framing; pager and text helpers; shared page components (alerts, form fields, pagination, a destructive-action confirmation, an error body) styled by semantic tokens |
 | `owt-runtime` | configuration from the environment; logging (JSON in production) and OTLP export (feature `otel`); Prometheus (feature `metrics`, default); a Redis read-through cache that never fails a request (feature `redis`); background jobs on every replica, on one at a time or on a Redis lease's holder (feature `redis`), at UTC boundaries or a local hour, on an injectable `owt_time::Clock`; the Postgres pool with every session pinned to UTC, migrations under an advisory lock, and the database's clock for outcome-deciding comparisons; serving with graceful shutdown |
 | `owt-auth` | sign-in throttling by address and account; a guard for anonymous forms (honeypot, Turnstile, a budget per address); Argon2id hashing off the runtime with bounded concurrency and a decoy check for unknown accounts; OAuth 2 sign-in with PKCE (Google, Discord, Twitch, any OIDC); JWT bearer verification against a JWKS |
 | `owt-accounts` | the `accounts` table and its migration; create and authenticate (decoy check, rehash, username or email); sessions revoked by epoch (sign out everywhere, password change, deactivation); the `Signed`, `Staff` and `Maybe` extractors over one load per request; provider identities linked to accounts; local and system accounts an app reaches by a key of its own, with no password; one-time sign-in links, and the addresses an account has proven by one (`confirmed_emails`); roles (user, staff, and the app's own, with the `Holds<R>` extractor); the staff accounts admin; the operator's account commands as a clap subcommand (feature `cli`); sign-in with a provider (routes, configuration, buttons, connections) |
@@ -35,7 +35,7 @@ Outside the crates:
 | `.github/workflows/requeue-rc.yml` | reusable: re-run a PR's promotion that was cancelled while waiting or refused because `rc` moved |
 | `.github/workflows/pin-releases.yml` | reusable, called on a schedule by the deployments repository: pin the newest verified release of each app in ghcr through a pull request, which merges itself for rc environments and waits for the owner for production ("Deploying with GitOps") |
 | `.github/workflows/actions-cleanup.yml` | reusable: delete the `image-layer` artifacts of an app's completed image runs, so they stop counting against the Actions storage ("Actions storage") |
-| `.github/workflows/ghcr-prune.yml` | reusable, a dry run unless told to delete: remove the app's untagged ghcr versions and all but its newest rc versions, never a release, a floating tag or a digest the deployments repository pins ("Actions storage") |
+| `.github/workflows/ghcr-prune.yml` | reusable, a dry run unless told to delete: remove the app's untagged ghcr versions, old rcs and old releases, never a floating tag, a recent rc, a newest release or a digest the deployments repository pins on any branch ("Actions storage") |
 | `renovate/default.json` | the Renovate preset an app extends: `fix(deps)` pull requests to `main` for its crates, npm packages and owt-stack release pins, a monthly `ci(deps)` one for its action pins, and the base images below ("Dependency updates") |
 | `renovate/base-images.json` | a Renovate preset `default.json` extends: the base images pinned by digest in the Dockerfile and the `base-image` input, grouped, digest-only bumps automerged after 24 hours; in owt-stack, the `hi/rust` digest of `rust-toolchain.toml`, whose bump also sets the channel ("Toolchain") |
 | `.github/workflows/renovate.yml` | reusable: run the self-hosted Renovate on the ARC runners over the repositories its GitHub App is installed on ("Dependency updates") |
@@ -5530,7 +5530,9 @@ enqueue.
   about 10 s, capped at an hour). After the last attempt, or when the handler returns
   `JobError::permanent(..)`, the job is **dead**: kept with its payload and last error
   for `Queue::dead`, `Queue::redrive` (queued again with fresh attempts) or
-  `Queue::discard_dead`.
+  `Queue::discard_dead`. `redrive_in(&mut tx, id)` and `discard_dead_in(&mut tx, id)`
+  do the same inside the app's own transaction, so a change and its audit row commit
+  together.
 - **The worker** polls: it claims while it has free slots (`concurrency`) and, after
   a claim that finds nothing due, waits `Worker::poll` (default 5 s) before claiming
   again. A job that becomes due, a freshly enqueued one included, may therefore wait
@@ -5576,6 +5578,13 @@ let job = Job::json(&SendReminder { appointment: 42 })?
     .key("reminder:42")
     .delay(Duration::from_hours(23));
 reminders.enqueue_in(&mut tx, job).await?;
+tx.commit().await?;
+
+// Redriving a dead job together with the app's own audit row.
+# let dead_job_id = 7_i64;
+let mut tx = pool.begin().await?;
+reminders.redrive_in(&mut tx, dead_job_id).await?;
+// ... insert the audit row on `&mut *tx` here ...
 tx.commit().await?;
 
 let shutdown = CancellationToken::new();
@@ -5732,6 +5741,37 @@ assert!(html.contains(r#"href="/people""#)); // page 1 has one URL, not `/people
 // The body of a 404 or 500, for the app's error shell (see `error_pages`).
 let body = ErrorBody::for_status(axum::http::StatusCode::NOT_FOUND).render()?;
 assert!(body.contains("<h1>Page not found</h1>"));
+# Ok(()) }
+```
+
+**Confirming a destructive POST.** `ui::Confirm` is the page between a link and the
+deed: a heading, a sentence on what will happen, and a form that posts only when the
+person presses the button, with a link back that changes nothing. It runs no script.
+The app serves it from a GET and does the work in the POST; `hidden` carries the values
+the POST needs. It adds no token: cross-origin posts are refused by the `CrossOrigin`
+layer. It is styled by `owt-confirm*` and `owt-button*`, over the same tokens.
+
+```rust
+# fn main() -> askama::Result<()> {
+use askama::Template;
+use owt_web::ui::Confirm;
+
+#[derive(Template)]
+#[template(source = r#"<main>{{ confirm }}</main>"#, ext = "html")]
+struct DeleteTerm<'a> {
+    confirm: Confirm<'a>,
+}
+
+// GET /terms/7/delete renders this; the app's POST handler at the same URL deletes.
+let page = DeleteTerm {
+    confirm: Confirm::new("/terms/7/delete", "Delete \"Spring term\"?", "/terms/7")
+        .detail("Its lessons go too. This cannot be undone.")
+        .labels("Delete", "Keep it")
+        .hidden(&[("next", "/terms")]),
+};
+let html = page.render()?;
+assert!(html.contains(r#"method="post" action="/terms/7/delete""#));
+assert!(html.contains(r#"<a class="owt-button owt-button-quiet" href="/terms/7">Keep it</a>"#));
 # Ok(()) }
 ```
 
@@ -7395,8 +7435,9 @@ second finds it gone), any other error fails the job, and its jobs queue per rep
 and run id without cancelling one another. The prune refuses to delete when the
 deployments checkout yields no pins (no digest and no `version:` tag): with
 `delete: true` it fails with "pins read: 0 digests", and a dry run warns and proceeds.
-It also reads the `version:` of each `apps/*/*/image.yaml`, so an rc a pin names by
-tag, not digest, keeps the version carrying that tag. Digests and `version:` tags in
+It reads every branch of the deployments repository, not only the default one, and the
+`version:` of each `apps/*/*/image.yaml`, so a release or an rc a pin names by tag, not
+digest, keeps the version carrying that tag. Digests and `version:` tags in
 the diffs of the deployments repository's open pull requests (pins in flight, rollback
 targets) are pins too, so the deployments app needs `pull requests: read` beside
 `contents: read`; a deletion run that cannot list them fails. A manifest it cannot read
@@ -7406,11 +7447,14 @@ that has since gained a kept tag is skipped. Only the `ghcr-delete` job holds
 `packages: write`; the pull request and the schedule run read-only.
 
 The prune deletes untagged versions and versions tagged only `scan-<run>` older than a
-day, rc versions but the newest 10 of each variant (`keep-rc`), and cosign signature
-versions whose image is gone. It never deletes a version with any other tag (a
-release, `latest`, `rc`, `X.Y`, a test tag), a digest named anywhere in the
-deployments repository's default branch (read with a contents-read token from
-`DEPLOY_APP_CLIENT_ID`), or what a kept version needs: an index's children, its signature
+day, rc versions but the newest 10 of each variant (`keep-rc`) and any younger than 14
+days (`keep-rc-days`), release versions (tagged only `X.Y.Z`, a variant suffix such as
+`-hsm` counted apart) but the newest 10 of each variant (`keep-releases`), and cosign
+signature versions whose image is gone. It never deletes a version with any other tag
+(`latest`, `rc`, `X.Y`, a test tag: a floating tag is on what it points at now), a digest
+named anywhere in the deployments repository, on any branch or in an open pull request
+(read with a contents-read token from `DEPLOY_APP_CLIENT_ID`), so a release an
+environment runs stays however old it is, or what a kept version needs: an index's children, its signature
 and attestation, a manifest whose `subject` it is. It lists what it would delete in the
 job summary and deletes only with `delete: true`: leave the schedule a dry run until a
 listing has been read, then run it from `workflow_dispatch` with `delete` ticked (or set
