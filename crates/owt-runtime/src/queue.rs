@@ -24,7 +24,8 @@
 //! * **Retry.** A failed attempt is queued again after an exponential backoff with
 //!   jitter ([`Retry`]); after its last attempt, or on a [`JobError::permanent`] error,
 //!   the job is dead: kept, payload and error, for [`Queue::dead`] and
-//!   [`Queue::redrive`].
+//!   [`Queue::redrive`] (or [`Queue::redrive_in`], [`Queue::discard_dead_in`] in the app's
+//!   own transaction).
 //! * **Stale claims.** A running job's heartbeat is renewed while its worker holds it.
 //!   One whose heartbeat is older than the worker's `stale_after` (its replica died)
 //!   is queued again, or dead when it has had its attempts
@@ -649,6 +650,14 @@ impl Queue {
     /// Queue a dead job of this queue again, due now, with its attempts reset. False
     /// when there is no such dead job.
     pub async fn redrive(&self, id: i64) -> sqlx::Result<bool> {
+        let mut conn = self.pool.acquire().await?;
+        self.redrive_in(&mut conn, id).await
+    }
+
+    /// [`Queue::redrive`] on `conn`: inside a transaction (`&mut *tx`), the job is
+    /// queued again exactly when the transaction commits, so an app can commit it with
+    /// a change of its own, an audit row say.
+    pub async fn redrive_in(&self, conn: &mut PgConnection, id: i64) -> sqlx::Result<bool> {
         let done = sqlx::query(
             "UPDATE owt_jobs SET state = 'queued', attempts = 0, run_at = now(),
                     finished_at = NULL
@@ -656,20 +665,31 @@ impl Queue {
         )
         .bind(id)
         .bind(&*self.name)
-        .execute(&self.pool)
+        .execute(conn)
         .await?;
         Ok(done.rows_affected() == 1)
     }
 
     /// Delete this queue's dead jobs, or one of them by id. How many went.
     pub async fn discard_dead(&self, id: Option<i64>) -> sqlx::Result<u64> {
+        let mut conn = self.pool.acquire().await?;
+        self.discard_dead_in(&mut conn, id).await
+    }
+
+    /// [`Queue::discard_dead`] on `conn`: inside a transaction (`&mut *tx`), the jobs
+    /// go exactly when the transaction commits.
+    pub async fn discard_dead_in(
+        &self,
+        conn: &mut PgConnection,
+        id: Option<i64>,
+    ) -> sqlx::Result<u64> {
         let done = sqlx::query(
             "DELETE FROM owt_jobs WHERE queue = $1 AND state = 'dead'
                                     AND ($2::int8 IS NULL OR id = $2)",
         )
         .bind(&*self.name)
         .bind(id)
-        .execute(&self.pool)
+        .execute(conn)
         .await?;
         Ok(done.rows_affected())
     }
