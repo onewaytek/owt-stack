@@ -145,6 +145,30 @@
     @apply text-owt-accent underline;
   }
 
+  /* A confirmation step for a destructive POST, and the buttons it uses. */
+  .owt-confirm {
+    @apply mx-auto max-w-prose px-4 py-12;
+  }
+  .owt-confirm-title {
+    @apply text-2xl font-semibold text-owt-ink;
+  }
+  .owt-confirm-detail {
+    @apply mt-3 text-owt-muted;
+  }
+  .owt-confirm-actions {
+    @apply mt-6 flex flex-wrap items-center gap-3;
+  }
+  .owt-button {
+    @apply inline-flex min-h-10 items-center justify-center rounded-(--radius-owt) border border-owt-line px-4 py-2 text-sm font-medium;
+    @apply focus:ring-2 focus:ring-owt-accent/30 focus:outline-none;
+  }
+  .owt-button-danger {
+    @apply border-owt-danger bg-owt-danger text-owt-on-accent;
+  }
+  .owt-button-quiet {
+    @apply bg-owt-surface text-owt-ink hover:bg-owt-line/40;
+  }
+
   /* owt-change: the floating button, picking a part of the page, the dialog. */
   .owt-change-button {
     @apply fixed right-4 bottom-4 z-50 rounded-full bg-owt-accent px-4 py-2 text-sm font-medium text-owt-on-accent shadow-lg;
