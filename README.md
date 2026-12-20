@@ -844,8 +844,6 @@ the handler and write `<script nonce="{{ nonce }}">`.
   tree has a recorder of its own, which records nothing.
   `/metrics` also carries the standard `process_*` series (CPU, memory, file descriptors,
   threads, start time), read from `/proc/self` on Linux; there is nothing to add.
-  `/metrics` also carries the standard `process_*` series (CPU, memory, file descriptors,
-  threads, start time), read from `/proc/self` on Linux; there is nothing to add.
 
 ### Keeping sensitive values out of logs
 
