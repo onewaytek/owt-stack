@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.20.3](https://github.com/onewaytek/owt-stack/compare/v0.20.2...v0.20.3) (2026-12-21)
+
+
+### Features
+
+* **chart:** options to adopt an app whose database and routes predate the chart ([#477](https://github.com/onewaytek/owt-stack/issues/477)) ([6d8e314](https://github.com/onewaytek/owt-stack/commit/6d8e3148c47b40e05a3a89fa2eabc5d97f04ec05))
+* **ci:** image.yml builds and pushes a second image of a repository ([#478](https://github.com/onewaytek/owt-stack/issues/478)) ([b39a5ee](https://github.com/onewaytek/owt-stack/commit/b39a5ee79f4228953015d7b4ac5e4610e79f015d))
+
+
+### Bug Fixes
+
+* **ci:** allow root git dependencies under npm 12 and ship tar in the builder ([#476](https://github.com/onewaytek/owt-stack/issues/476)) ([f7d8f17](https://github.com/onewaytek/owt-stack/commit/f7d8f17965a2b74d2e801c122316943b86f56776))
+
 ## [0.20.2](https://github.com/onewaytek/owt-stack/compare/v0.20.1...v0.20.2) (2026-12-20)
 
 
