@@ -7122,6 +7122,46 @@ the template's:
 | `vuln-fail-on` | `critical` | none (the scan below); `negligible`, `low`, `medium`, `high`, `critical`, or `none` to report only |
 | `vuln-ignore-file` | none | none; a grype configuration file in the repository whose `ignore:` rules waive findings |
 | `attest` | `true` | none; `false` skips the signature and the SBOM (`image.yml` only) |
+| `image-name` | none (the repository's name) | none; a second image's package name under the owner (`image.yml` only, below) |
+
+**A second image of one repository:** `image.yml` pushes to `ghcr.io/<owner>/<repository>`.
+A repository that also ships a helper image built from its own Containerfile calls
+`image.yml` a second time with `image-name`, the package name under the same owner
+(lower case; `/` may nest it). Every push, tag (`X.Y.Z`, `X.Y.Z-rc.N` and the floating
+tags), scan tag, signature and SBOM attestation then uses `ghcr.io/<owner>/<image-name>`,
+so `pin-releases` finds its tags and the stable/rc channels as for the app's own. Both
+builders take it (`docker` with `context` and `dockerfile`; `crane` builds `bin`, so a
+second `crane` image is a second binary). A name that is not a lower-case package name
+fails the job before anything is pushed. Pull requests push nothing, with or without
+it: `image-check.yml` takes none of the inputs that shape the push.
+
+```yaml
+# .github/workflows/release.yml
+jobs:
+  image:
+    permissions: {contents: read, packages: write, id-token: write}
+    uses: onewaytek/owt-stack/.github/workflows/image.yml@<commit>  # vX.Y.Z
+    with: {version: "${{ inputs.version }}", bin: myapp}
+    secrets: {SCCACHE_REDIS_PASSWORD: "${{ secrets.SCCACHE_REDIS_PASSWORD }}"}
+  helper-image:
+    permissions: {contents: read, packages: write, id-token: write}
+    uses: onewaytek/owt-stack/.github/workflows/image.yml@<commit>  # vX.Y.Z
+    with:
+      version: "${{ inputs.version }}"
+      builder: docker
+      image-name: myapp-helper
+      dockerfile: helper/Containerfile
+      context: helper
+```
+
+The signature is still `image.yml`'s: the certificate's identity is the reusable
+workflow and its source repository is the calling repository, whatever the package is
+called, so the `cosign verify` below, and `pin-releases`' identity regexp, apply to
+`ghcr.io/<owner>/myapp-helper@<digest>` unchanged. `scripts/image-name-test.sh` proves
+the name each job pushes, signs and attests; the signature itself can only be checked on
+a real run, with that `cosign verify` command. The second package is a package of its
+own in ghcr: after its first push, check its settings on GitHub, and grant the
+repository that deploys it read access, as for the first package.
 
 **Supply chain:** each image is scanned, signed and given an SBOM.
 

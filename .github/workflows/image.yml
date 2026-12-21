@@ -189,6 +189,13 @@ on:
           version) and the base's name and digest are always set.
         type: string
         default: ""
+      image-name:
+        description: >-
+          A second image of this repository: the package name under the owner
+          (`myapp-helper`, lower case), instead of the repository's. Every push, tag,
+          signature, attestation and scan tag uses it. Empty is the repository's own.
+        type: string
+        default: ""
       # docker
       context:
         description: The build context (builder docker).
@@ -902,6 +909,7 @@ jobs:
       RAW_VERSION: ${{ inputs.version }}
       FLOATING: ${{ inputs.floating-tags }}
       TEST_TAG: ${{ inputs.tag }}
+      IMAGE_NAME: ${{ inputs.image-name }}
     steps:
       # The channel comes from the version's shape, not from a second input that
       # could disagree with it.
@@ -915,8 +923,18 @@ jobs:
             exit 1
           fi
           if [[ "$VERSION" == *-rc.* ]]; then CHANNEL=rc; else CHANNEL=stable; fi
-          # ghcr rejects uppercase paths.
-          REPO="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          # --- image name ---
+          # image-name: a second image of this repository, in the owner's namespace. ghcr
+          # rejects uppercase paths.
+          if [ -n "$IMAGE_NAME" ]; then
+            [[ "$IMAGE_NAME" =~ ^[a-z0-9]+([._-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)*$ ]] \
+              || { echo "::error::image-name: '$IMAGE_NAME' is not a lower-case image name"; exit 1; }
+            NAME="${GITHUB_REPOSITORY_OWNER,,}/${IMAGE_NAME}"
+          else
+            NAME="${GITHUB_REPOSITORY,,}"
+          fi
+          # --- end image name ---
+          REPO="ghcr.io/${NAME}"
           if [ -n "$TEST_TAG" ]; then
             if ! [[ "$TEST_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] \
               || [[ "$TEST_TAG" =~ ^(latest|rc|[0-9]+(\.[0-9]+){0,2}(-rc\.[0-9]+)?)$ ]]; then
@@ -1105,6 +1123,7 @@ jobs:
       RAW_VERSION: ${{ inputs.version }}
       FLOATING: ${{ inputs.floating-tags }}
       TEST_TAG: ${{ inputs.tag }}
+      IMAGE_NAME: ${{ inputs.image-name }}
     steps:
       - name: Resolve version
         run: |
@@ -1153,8 +1172,18 @@ jobs:
         id: tags
         run: |
           set -euo pipefail
-          # ghcr rejects uppercase paths.
-          REPO="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          # --- image name ---
+          # image-name: a second image of this repository, in the owner's namespace. ghcr
+          # rejects uppercase paths.
+          if [ -n "$IMAGE_NAME" ]; then
+            [[ "$IMAGE_NAME" =~ ^[a-z0-9]+([._-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)*$ ]] \
+              || { echo "::error::image-name: '$IMAGE_NAME' is not a lower-case image name"; exit 1; }
+            NAME="${GITHUB_REPOSITORY_OWNER,,}/${IMAGE_NAME}"
+          else
+            NAME="${GITHUB_REPOSITORY,,}"
+          fi
+          # --- end image name ---
+          REPO="ghcr.io/${NAME}"
           if [ -n "$TEST_TAG" ]; then
             if ! [[ "$TEST_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] \
               || [[ "$TEST_TAG" =~ ^(latest|rc|[0-9]+(\.[0-9]+){0,2}(-rc\.[0-9]+)?)$ ]]; then
@@ -1231,7 +1260,7 @@ jobs:
       - name: Image reference
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
-        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}@${DIGEST}" >> "$GITHUB_ENV"
+        run: echo "IMAGE=${REPO}@${DIGEST}" >> "$GITHUB_ENV"
       # grype downloads its vulnerability database in every scan and checks the archive
       # against the checksum in grype's listing. No Actions cache: any job of the run can
       # write a cache entry on its branch, the build runs the app's code, and a restore
@@ -1275,6 +1304,7 @@ jobs:
       id-token: write
     env:
       DIGEST: ${{ needs.push.outputs.digest || needs.docker.outputs.digest }}
+      IMAGE_NAME: ${{ inputs.image-name }}
     steps:
       - name: Install cosign
         timeout-minutes: 10
@@ -1300,9 +1330,20 @@ jobs:
           export DOCKER_CONFIG="$RUNNER_TEMP/registry-auth"
           mkdir -p "$DOCKER_CONFIG"
           printf '%s' "$TOKEN" | cosign login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # --- image name ---
+          # image-name: a second image of this repository, in the owner's namespace. ghcr
+          # rejects uppercase paths.
+          if [ -n "$IMAGE_NAME" ]; then
+            [[ "$IMAGE_NAME" =~ ^[a-z0-9]+([._-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)*$ ]] \
+              || { echo "::error::image-name: '$IMAGE_NAME' is not a lower-case image name"; exit 1; }
+            NAME="${GITHUB_REPOSITORY_OWNER,,}/${IMAGE_NAME}"
+          else
+            NAME="${GITHUB_REPOSITORY,,}"
+          fi
+          # --- end image name ---
           {
             echo "DOCKER_CONFIG=${DOCKER_CONFIG}"
-            echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}@${DIGEST}"
+            echo "IMAGE=ghcr.io/${NAME}@${DIGEST}"
           } >> "$GITHUB_ENV"
       - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
