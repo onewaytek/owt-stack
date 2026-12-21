@@ -164,6 +164,34 @@ holds "defaults leave the own-template options out" "$base" \
      and (.spec.template.spec.containers[0].livenessProbe | has("httpGet") and (has("timeoutSeconds") | not))' \
   '[.[] | select(.kind == "Route")] | length == 1' \
   '.[] | select(.kind == "Cluster") | .spec | has("postgresql") | not'
+holds "defaults render the adoption options as before" "$base" \
+  '.[] | select(.kind == "Cluster") | .spec
+     | .resources == {requests: {cpu: "100m", memory: "256Mi"}, limits: {memory: "512Mi"}}
+       and .bootstrap.initdb == {database: "myapp", owner: "myapp"}' \
+  '[.[] | select(.kind == "Route") | .metadata.annotations | keys]
+     == [["haproxy.router.openshift.io/hsts_header", "haproxy.router.openshift.io/timeout"]]' \
+  '[.[] | select(.kind == "Route") | .spec | has("httpHeaders")] | any | not' \
+  '.[] | select(.kind == "Deployment") | .spec.template.spec.initContainers[0].env[]
+     | select(.name == "DATABASE_URL") | .valueFrom.secretKeyRef.name == "myapp-db-app"'
+holds "adoption options" "$here/adopt.yaml" \
+  '.[] | select(.kind == "Cluster") | .spec
+     | .resources == {requests: {cpu: "50m", memory: "1Gi"}, limits: {memory: "2Gi"}}' \
+  '.[] | select(.kind == "Cluster") | .spec.bootstrap.initdb
+     == {database: "myapp_db", owner: "myapp_db_user", secret: {name: "myapp-owner"}}' \
+  '[.[] | select(.kind == "Deployment") | .spec.template.spec.initContainers[0].env[]
+     | select(.name == "DATABASE_URL") | .valueFrom.secretKeyRef.name] == ["myapp-owner"]' \
+  '[.. | objects | select(.name? == "DATABASE_URL" and has("value")) | .value]
+     | length == 2 and all(endswith("/myapp_db"))' \
+  '[.[] | select(.kind == "Route")] | length == 2 and all(.[];
+     .metadata.annotations["haproxy.router.openshift.io/disable_cookies"] == "true"
+     and .metadata.annotations["haproxy.router.openshift.io/set-forwarded-headers"] == "replace"
+     and .metadata.annotations["haproxy.router.openshift.io/hsts_header"] == "max-age=31536000"
+     and .spec.httpHeaders.actions.request[0].name == "CF-Connecting-IP"
+     and .spec.httpHeaders.actions.request[0].action.set.value == "%[req.hdr(x-forwarded-for)]")' \
+  '[.[] | select(.kind == "Route") | {(.metadata.name): .metadata.annotations["haproxy.router.openshift.io/timeout"]}]
+     | add == {myapp: "30s", "myapp-lan": "1h"}'
+refuses "route headers that are not an object" "routeHttpHeaders" -f "$base" --set routeHttpHeaders=x
+refuses "a route annotation that is not a string" "routeAnnotations" -f "$base" --set-json routeAnnotations='{"x":true}'
 holds "own-template options" "$here/own-template.yaml" \
   '.[] | select(.kind == "Deployment") | .spec.minReadySeconds == 10
      and .spec.template.spec.terminationGracePeriodSeconds == 60' \

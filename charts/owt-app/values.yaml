@@ -52,6 +52,17 @@ database:
   parameters: {}
   # spec.postgresql.shared_preload_libraries, for example [auto_explain].
   sharedPreloadLibraries: []
+  # The Cluster's spec.resources as Kubernetes has them. CNPG refuses requests.memory
+  # below shared_buffers, so an app that raises that in `parameters` raises this too.
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 512Mi}
+  # For an app whose database predates the chart: the Cluster's bootstrap.initdb
+  # database, owner and secret.name, and the database every DATABASE_URL names. Empty
+  # keeps the app's name for the first two and CNPG's own Secret for the last.
+  name: ""
+  owner: ""
+  appSecret: ""
 
 backup:
   snapshotClass: lvms-vg1        # SNAPSHOT_CLASS
@@ -91,6 +102,16 @@ lifecycle: {}
 # TLS settings and the host given; `timeout` defaults to routeTimeout.
 extraRoutes: []
   # - {name: stream, host: stream.myapp.example.com, timeout: 1h}
+# Extra annotations on every Route, the main one and each of extraRoutes, after the
+# chart's HSTS header and timeout (which they cannot change; use routeTimeout or an
+# extraRoutes entry's timeout), and spec.httpHeaders on every Route as OpenShift has it.
+routeAnnotations: {}
+  # haproxy.router.openshift.io/disable_cookies: "true"
+routeHttpHeaders: {}
+  # actions:
+  #   request:
+  #     - name: CF-Connecting-IP
+  #       action: {type: Set, set: {value: "%[req.hdr(x-forwarded-for)]"}}
 probes:
   # http (httpGet on livenessPath) or tcp (tcpSocket on the http port, for an app whose
   # liveness must not depend on its own handlers).

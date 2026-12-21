@@ -54,7 +54,7 @@ spec:
                   valueFrom:
                     secretKeyRef: {name: "{{ $db }}-{{ $role }}", key: password}
                 - name: DATABASE_URL
-                  value: "postgres://$(DB_USER):$(DB_PASSWORD)@{{ $db }}-rw:5432/{{ $name }}"
+                  value: "postgres://$(DB_USER):$(DB_PASSWORD)@{{ $db }}-rw:5432/{{ include "owt.dbName" $ }}"
                 - {name: PGSSLMODE, value: verify-full}
                 - {name: PGSSLROOTCERT, value: /etc/db-ca/ca.crt}
                 - name: REDIS_URL
