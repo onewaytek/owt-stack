@@ -89,6 +89,10 @@ jobs:
     timeout-minutes: 120
     container:
       image: ghcr.io/renovatebot/renovate:45.43.8@sha256:5e0094e6475f75c880fe4f9d8576b2ca9a9944e186e1cf5ebf4864e14325edcf
+      # The image's user is not root, and the runner creates its file-command files
+      # (GITHUB_OUTPUT, GITHUB_ENV) as its own uid: as that user the first step fails with
+      # "Permission denied". The job's only process is Renovate, with package scripts off.
+      options: --user root
     steps:
       - name: Check for the App
         id: app
