@@ -1,0 +1,30 @@
+name: myapp
+namespace: myapp
+image: {repository: ghcr.io/onewaytek/myapp, digest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+postgresMajor: "18"
+jobs:
+  - {name: housekeeping, schedule: "17 9 * * *", args: [prune-records]}
+extraInitContainers:
+  - name: seed
+    args: [seed]
+extraRoutes:
+  - {name: lan, host: lan.myapp.example.com, timeout: 1h}
+database:
+  parameters: {shared_buffers: 512MB}
+  resources:
+    requests: {cpu: 50m, memory: 1Gi}
+    limits: {memory: 2Gi}
+  name: myapp_db
+  owner: myapp_db_user
+  appSecret: myapp-owner
+routeAnnotations:
+  haproxy.router.openshift.io/disable_cookies: "true"
+  haproxy.router.openshift.io/set-forwarded-headers: replace
+  haproxy.router.openshift.io/timeout: 5s
+routeHttpHeaders:
+  actions:
+    request:
+      - name: CF-Connecting-IP
+        action:
+          type: Set
+          set: {value: "%[req.hdr(x-forwarded-for)]"}

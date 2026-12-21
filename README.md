@@ -8276,6 +8276,37 @@ What only the chart has:
     values quoted as strings) and `database.sharedPreloadLibraries`.
   - `extraRoutes[]` (`name`, `host`, optionally `timeout`, by default `routeTimeout`):
     more Routes, `<name>-<entry>`, to the app's Service with the main Route's TLS.
+  - Adopting an app whose database and Routes predate the chart (every default renders
+    what the chart always has, so an existing values file renders unchanged):
+    `database.resources` (the Cluster's `requests` and `limits` as Kubernetes has them,
+    by default requests cpu 100m and memory 256Mi, limit memory 512Mi; CNPG refuses
+    requests below `shared_buffers`); `database.name`, `database.owner` and
+    `database.appSecret` (the Cluster's `bootstrap.initdb` database, owner and
+    `secret.name`, and the database every `DATABASE_URL` names, by default the app's
+    name, the app's name and CNPG's own Secret); `routeAnnotations` (a map merged into
+    the annotations of every Route, the main one and each of `extraRoutes`; it cannot
+    change the chart's HSTS header or the timeout, which `routeTimeout` and an entry's
+    `timeout` set) and `routeHttpHeaders` (rendered as `spec.httpHeaders` of every
+    Route). Both route options apply to every Route; there is no per-route form.
+
+    ```yaml
+    database:
+      parameters: {shared_buffers: 512MB}
+      resources:
+        requests: {cpu: 50m, memory: 1Gi}
+        limits: {memory: 2Gi}
+      name: myapp_db
+      owner: myapp_db_user
+      appSecret: myapp-db-app
+    routeAnnotations:
+      haproxy.router.openshift.io/disable_cookies: "true"
+      haproxy.router.openshift.io/set-forwarded-headers: replace
+    routeHttpHeaders:
+      actions:
+        request:
+          - name: CF-Connecting-IP
+            action: {type: Set, set: {value: "%[req.hdr(x-forwarded-for)]"}}
+    ```
   - `extraEnvFrom` takes `configMapRef` entries as well as `secretRef`.
 
 Anything else the app deploys (a second Deployment, an EgressFirewall) stays plain manifests in a second source of the Application.

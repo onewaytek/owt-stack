@@ -22,8 +22,11 @@ spec:
   primaryUpdateStrategy: unsupervised
   bootstrap:
     initdb:
-      database: {{ $name }}
-      owner: {{ $name }}
+      database: {{ include "owt.dbName" . }}
+      owner: {{ .Values.database.owner | default $name }}
+      {{- with .Values.database.appSecret }}
+      secret: {name: {{ . | quote }}}
+      {{- end }}
   storage:
     size: {{ .Values.database.size }}
     storageClass: {{ .Values.database.storageClass }}
@@ -50,8 +53,7 @@ spec:
         inherit: true
         passwordSecret: {name: "{{ $db }}-runtime"}
   resources:
-    requests: {cpu: 100m, memory: 256Mi}
-    limits: {memory: 512Mi}
+    {{- include "owt.dbResources" . | trim | nindent 4 }}
   backup:
     volumeSnapshot:
       className: {{ .Values.backup.snapshotClass }}
