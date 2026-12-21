@@ -111,7 +111,7 @@ templates:
     for t in templates/openshift/apply-test.sh templates/openshift/env-test.sh \
         scripts/bao-set-test.sh scripts/board-file-cards-test.sh scripts/pin-releases-test.sh scripts/housekeeping-test.sh \
         scripts/owt-audit-test.sh scripts/owt-css-test.sh scripts/rust-ci-test.sh scripts/template-drift-test.sh \
-        scripts/toolchain-test.sh \
+        scripts/toolchain-test.sh scripts/image-name-test.sh \
         scripts/time-lint-test.sh; do
         echo "bash $t"
         bare bash "$t"
