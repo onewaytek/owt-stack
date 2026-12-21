@@ -7311,13 +7311,24 @@ first instruction, not root until a `USER` line, so a `RUN` in the runtime stage
 needs root (a package install, a write outside `/app`) fails there. Do that work in an earlier
 stage and `COPY` the result in, with `--chown=65532:0` for what the app writes.
 
+**npm 12 and git dependencies.** npm 12 (the one in `hi/nodejs:22` and so in the builder
+image) refuses every git dependency by default (`EALLOWGIT`), and an app depends on
+this repository's stylesheet package as `"@onewaytek/owt-stack": "github:onewaytek/owt-stack#<tag>"`.
+Its `allow-git` setting needs the value `root`, which allows the git dependencies declared in the
+root `package.json` and still refuses a transitive one. `image.yml`, `image-check.yml` and
+`rust-ci.yml` set `npm_config_allow_git: root` on their `npm ci` steps, the builder image
+sets it as an `ENV`, `templates/Dockerfile`'s `css` stage sets it and `just setup` sets it. **An
+app with its own Dockerfile adds `ENV npm_config_allow_git=root` before its `npm ci`**
+(a template copy adds the line from the new template). npm 10 and 11 ignore the setting.
+
 **The builder image, `owt-rust-builder`.** The build jobs of `image.yml`, `image-check.yml`
 and `rust-ci.yml` run in a Rust job container. Red Hat's hardened Rust image
 (`registry.access.redhat.com/hi/rust:1`, whose rustc is `rust-toolchain.toml`'s channel)
 has no package manager, tar, curl, gzip or awk, and no hardened image ships them, so owt-stack
 builds its own on top of it: `images/rust-builder/Containerfile` adds node and npm (from
-`hi/nodejs:22`, the major of the workflows' `node-version` default) and sccache 0.21.0,
-nothing else, and runs as root like `hi/rust`, because GitHub job containers need it.
+`hi/nodejs:22`, the major of the workflows' `node-version` default), sccache 0.21.0 and
+tar, gzip and xz (copied from `ubi9/ubi-minimal`, for `actions/setup-node`'s download of
+another node major), nothing else, sets `npm_config_allow_git=root`, and runs as root like `hi/rust`, because GitHub job containers need it.
 Every `FROM` is pinned by digest; Renovate moves the `hi/*` digests with the other base
 images. `rust-builder.yml` builds it on a pull request touching the image (build, smoke
 test and grype, no push), and on a push to main, weekly and on dispatch publishes
@@ -7327,8 +7338,10 @@ only the tar, glob and minimatch that npm bundles under its own `node_modules`, 
 accepts tar 8, and the image never ships in an app), signed with cosign. The
 Containerfile's last `RUN` is the smoke test: it fails the build unless node and sccache
 resolve their libraries, node, npm, sccache, rustc and cargo answer `--version`, and git,
-cp, find, install, ln, stat and sha256sum are there. A job that needs tar, curl or awk
-cannot run in this container: move that step to the runner.
+cp, find, install, ln, stat, sha256sum, tar, gzip and xz are there, tar unpacks a gzip and an
+xz archive, `npm ci` installs `images/rust-builder/fixtures/root` (one root `github:`
+dependency) and refuses `fixtures/transitive` (a git dependency of a dependency). A job that needs curl
+or awk cannot run in this container: move that step to the runner.
 
 The `container` input of `image.yml` and `image-check.yml` defaults to this image, pinned by
 digest (a regex manager in `renovate/base-images.json` moves the digest when the image is
@@ -8316,6 +8329,37 @@ What only the chart has:
     values quoted as strings) and `database.sharedPreloadLibraries`.
   - `extraRoutes[]` (`name`, `host`, optionally `timeout`, by default `routeTimeout`):
     more Routes, `<name>-<entry>`, to the app's Service with the main Route's TLS.
+  - Adopting an app whose database and Routes predate the chart (every default renders
+    what the chart always has, so an existing values file renders unchanged):
+    `database.resources` (the Cluster's `requests` and `limits` as Kubernetes has them,
+    by default requests cpu 100m and memory 256Mi, limit memory 512Mi; CNPG refuses
+    requests below `shared_buffers`); `database.name`, `database.owner` and
+    `database.appSecret` (the Cluster's `bootstrap.initdb` database, owner and
+    `secret.name`, and the database every `DATABASE_URL` names, by default the app's
+    name, the app's name and CNPG's own Secret); `routeAnnotations` (a map merged into
+    the annotations of every Route, the main one and each of `extraRoutes`; it cannot
+    change the chart's HSTS header or the timeout, which `routeTimeout` and an entry's
+    `timeout` set) and `routeHttpHeaders` (rendered as `spec.httpHeaders` of every
+    Route). Both route options apply to every Route; there is no per-route form.
+
+    ```yaml
+    database:
+      parameters: {shared_buffers: 512MB}
+      resources:
+        requests: {cpu: 50m, memory: 1Gi}
+        limits: {memory: 2Gi}
+      name: myapp_db
+      owner: myapp_db_user
+      appSecret: myapp-db-app
+    routeAnnotations:
+      haproxy.router.openshift.io/disable_cookies: "true"
+      haproxy.router.openshift.io/set-forwarded-headers: replace
+    routeHttpHeaders:
+      actions:
+        request:
+          - name: CF-Connecting-IP
+            action: {type: Set, set: {value: "%[req.hdr(x-forwarded-for)]"}}
+    ```
   - `extraEnvFrom` takes `configMapRef` entries as well as `secretRef`.
 
 Anything else the app deploys (a second Deployment, an EgressFirewall) stays plain manifests in a second source of the Application.

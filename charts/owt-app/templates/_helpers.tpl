@@ -101,3 +101,40 @@ readOnlyRootFilesystem: true
 capabilities: {drop: [ALL]}
 seccompProfile: {type: RuntimeDefault}
 {{- end -}}
+
+{{/* The database the app uses inside the cluster: `database.name`, or the app's name. */}}
+{{- define "owt.dbName" -}}
+{{- .Values.database.name | default (include "owt.name" .) -}}
+{{- end -}}
+
+{{/* The Secret CNPG mints for the owner: `database.appSecret`, or <name>-<suffix>-app. */}}
+{{- define "owt.dbAppSecret" -}}
+{{- .Values.database.appSecret | default (printf "%s-app" (include "owt.db" .)) -}}
+{{- end -}}
+
+{{/*
+A Route's annotations: the chart's HSTS header and the Route's timeout ($timeout), then
+`routeAnnotations` (which cannot change those two keys).
+*/}}
+{{- define "owt.routeAnnotations" -}}
+haproxy.router.openshift.io/hsts_header: max-age=31536000
+haproxy.router.openshift.io/timeout: {{ .timeout | quote }}
+{{- with .root.Values.routeAnnotations }}
+{{- $rest := omit . "haproxy.router.openshift.io/hsts_header" "haproxy.router.openshift.io/timeout" }}
+{{- with $rest }}
+{{ toYaml . }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+The Cluster's spec.resources body: `requests` then `limits`, each a flow map of its
+resources, for whichever of the two `database.resources` sets.
+*/}}
+{{- define "owt.dbResources" -}}
+{{- range $kind := list "requests" "limits" }}
+{{- with get $.Values.database.resources $kind }}
+{{ $kind }}: { {{- $first := true }}{{ range $k, $v := . }}{{ if not $first }}, {{ end }}{{ $first = false }}{{ $k }}: {{ $v }}{{ end }}}
+{{- end }}
+{{- end }}
+{{- end -}}

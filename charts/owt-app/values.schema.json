@@ -127,6 +127,19 @@
             ]
           }
         },
+        "resources": {
+          "type": "object"
+        },
+        "name": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "appSecret": {
+          "type": "string",
+          "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$"
+        },
         "sharedPreloadLibraries": {
           "type": "array",
           "items": {
@@ -658,6 +671,15 @@
         }
       },
       "additionalProperties": false
+    },
+    "routeAnnotations": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "routeHttpHeaders": {
+      "type": "object"
     },
     "extraRoutes": {
       "type": "array",

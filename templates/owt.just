@@ -27,7 +27,7 @@ default:
 
 # Install the tools the recipes use, at the versions owt-stack's rust-ci.yml runs.
 setup:
-    npm ci
+    npm_config_allow_git=root npm ci
     cargo install sqlx-cli@0.9.1 --locked --no-default-features --features postgres,rustls
     cargo install cargo-audit@0.23.0 --locked
 
