@@ -46,6 +46,9 @@ WORKDIR /app
 # The image runs as uid 65532, and npm writes node_modules/ and the stylesheet among
 # the copied files.
 COPY --chown=65532:0 package.json package-lock.json ./
+# npm 12 refuses git dependencies; the root package.json's own (@onewaytek/owt-stack) is
+# allowed, a transitive one is not.
+ENV npm_config_allow_git=root
 RUN npm ci --no-audit --no-fund
 COPY --chown=65532:0 . .
 RUN npm run ${CSS_SCRIPT}
