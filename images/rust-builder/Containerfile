@@ -5,9 +5,16 @@
 # rust-toolchain.toml's channel), plus what a build job runs beside cargo: node and npm
 # (the static assets) and sccache (the compile cache).
 #
-# hi/rust has no package manager, no tar, curl, gzip or awk, and no hi/* image ships them,
-# so none is added: the jobs that need them are moved off the container. It runs as root,
-# as hi/rust does, because GitHub job containers need it.
+# hi/rust has no package manager, no tar, curl, gzip or awk, and no hi/* image ships them.
+# tar, gzip and xz are copied in from a UBI stage (actions/setup-node unpacks a node
+# download with them when an app's .nvmrc names another major); curl and awk are not added:
+# the jobs that need them are moved off the container. It runs as root, as hi/rust does,
+# because GitHub job containers need it.
+#
+# npm 12 refuses git dependencies unless told otherwise, and an app depends on this
+# repository's stylesheet package as `github:onewaytek/owt-stack#<tag>`: the image sets
+# npm_config_allow_git=root, which allows git dependencies declared in the root
+# package.json only. The smoke test installs fixtures/ to hold npm to that.
 #
 # Every FROM is pinned by digest (the tag kept for reading), and Renovate moves the hi/*
 # digests with the other base images. The nodejs major follows the `node-version` default
@@ -19,7 +26,22 @@ FROM registry.access.redhat.com/hi/nodejs:22@sha256:d995b21cb8a6a0b900aaf4f39815
 FROM registry.access.redhat.com/hi/rust:1@sha256:be7060e2f8829b27498ef61ae43cb910e3f346a2e4a8f650ac30d44e6a5e90ec AS cargo-tools
 RUN cargo install --locked --root /out sccache@0.21.0
 
+# tar, gzip and xz with the shared libraries they load, except glibc's, which the final
+# image brings itself.
+FROM registry.access.redhat.com/ubi9/ubi-minimal:latest@sha256:47b58c9be571650bbf7007cd1a8249889cf72c0bfc2b01e62256284911d9d986 AS archive-tools
+RUN microdnf install -y --nodocs tar gzip xz && microdnf clean all
+RUN mkdir -p /out/bin /out/lib \
+ && cp /usr/bin/tar /usr/bin/gzip /usr/bin/xz /out/bin/ \
+ && for l in $(ldd /out/bin/tar /out/bin/gzip /out/bin/xz | awk '/=>/ { print $3 }' | sort -u); do \
+      case "$(basename "$l")" in \
+        libc.so.*|libm.so.*|libpthread.so.*|libdl.so.*|librt.so.*) ;; \
+        *) cp -L "$l" /out/lib/ ;; \
+      esac; \
+    done
+
 FROM registry.access.redhat.com/hi/rust:1@sha256:be7060e2f8829b27498ef61ae43cb910e3f346a2e4a8f650ac30d44e6a5e90ec
+
+ENV npm_config_allow_git=root
 
 # node stays at /usr/bin/node, because npm's shebang names it; the libraries are the ones
 # `ldd /usr/bin/node` reports for this hi/nodejs digest, and the smoke test below fails the
@@ -29,13 +51,44 @@ COPY --from=node /usr/lib64/libnode.so.127 /usr/lib64/libuv.so.1 /usr/lib64/libu
 COPY --from=node /usr/lib64/libv8.so.12.4 /usr/lib64/libv8_libbase.so.12.4 /usr/lib64/libv8_libplatform.so.12.4 /usr/lib64/
 COPY --from=node /usr/lib/node_modules/npm /usr/local/lib/node_modules/npm
 COPY --from=cargo-tools /out/bin/sccache /usr/local/bin/sccache
+COPY --from=archive-tools /out/bin/ /usr/local/bin/
+COPY --from=archive-tools /out/lib/ /tmp/archive-libs/
+# A library hi/rust already has stays as it is.
+RUN cp -n /tmp/archive-libs/* /usr/lib64/ && rm -rf /tmp/archive-libs
 RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
 # The smoke test: fails the build, not a job, if a copied tool misses a library or a tool
 # the jobs call is gone. `command -v`, because the image has no `which`.
-RUN ! ldd /usr/bin/node /usr/local/bin/sccache | grep 'not found' \
+RUN ! ldd /usr/bin/node /usr/local/bin/sccache /usr/local/bin/tar /usr/local/bin/gzip /usr/local/bin/xz | grep 'not found' \
  && node --version && npm --version && sccache --version \
+ && tar --version | head -n 1 && gzip --version | head -n 1 && xz --version | head -n 1 \
  && echo "npm bundles tar $(node -p "require('/usr/local/lib/node_modules/npm/node_modules/tar/package.json').version")" \
  && rustc --version && cargo --version \
- && for t in git cp find install ln stat sha256sum; do command -v "$t" || exit 1; done
+ && for t in git cp find install ln stat sha256sum tar gzip xz; do command -v "$t" || exit 1; done
+
+# What actions/setup-node does with a node download: gzip and xz tarballs, GNU tar flags.
+RUN set -eu; d=$(mktemp -d); mkdir "$d/in"; echo hello > "$d/in/f"; \
+    tar -czf "$d/a.tar.gz" -C "$d/in" f; tar -cJf "$d/a.tar.xz" -C "$d/in" f; \
+    mkdir "$d/gz" "$d/xz"; \
+    tar xz --warning=no-unknown-keyword --overwrite -C "$d/gz" -f "$d/a.tar.gz"; \
+    tar xJ --warning=no-unknown-keyword --overwrite -C "$d/xz" -f "$d/a.tar.xz"; \
+    test "$(cat "$d/gz/f")" = hello; test "$(cat "$d/xz/f")" = hello; rm -rf "$d"
+
+# npm 12 installs a git dependency declared in the root package.json (an app's
+# @onewaytek/owt-stack) and still refuses one a dependency declares. The fixtures' locks
+# name git+ssh, which the build has no key for: git is told to use https for this command.
+# fixtures/root fails here when npm_config_allow_git is unset (npm 12's default is none),
+# and fixtures/transitive fails here if root ever allowed a transitive git dependency.
+RUN --mount=type=bind,source=fixtures,target=/fixtures \
+    set -eu; \
+    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.https://github.com/.insteadOf \
+      GIT_CONFIG_VALUE_0=ssh://git@github.com/; \
+    cp -r /fixtures/root /tmp/root; cp -r /fixtures/transitive /tmp/transitive; \
+    (cd /tmp/root && npm ci --ignore-scripts --no-audit --no-fund && test -f node_modules/@onewaytek/owt-stack/package.json); \
+    cd /tmp/transitive; \
+    if npm ci --ignore-scripts --no-audit --no-fund >/tmp/transitive.log 2>&1; then \
+      echo "a transitive git dependency was installed"; exit 1; \
+    fi; \
+    grep -q EALLOWGIT /tmp/transitive.log || { cat /tmp/transitive.log; exit 1; }; \
+    rm -rf /tmp/root /tmp/transitive /tmp/transitive.log

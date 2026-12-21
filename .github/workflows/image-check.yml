@@ -266,6 +266,9 @@ jobs:
       - name: Static assets
         if: ${{ inputs.assets-script != '' }}
         env:
+          # npm 12 refuses git dependencies; allow the root package.json's only, as the app's
+          # @onewaytek/owt-stack is one.
+          npm_config_allow_git: root
           SCRIPT: ${{ inputs.assets-script }}
         shell: bash
         run: |
