@@ -119,6 +119,10 @@ check "the run keeps package scripts off and the job's environment to itself" \
 check "the host allows exactly the toolchain sync command and no other" \
   '[ "$(grep -c "RENOVATE_ALLOWED_" .github/workflows/renovate.yml)" = 1 ] &&
    grep -qF "RENOVATE_ALLOWED_COMMANDS: '"'"'[\"^bash scripts/toolchain\\\\.sh sync\$\"]'"'"'" .github/workflows/renovate.yml'
+# The image's user is not root, and the runner's file-command files (GITHUB_OUTPUT) belong
+# to the runner's uid: without this the first step's `echo >> $GITHUB_OUTPUT` is refused.
+check "the Renovate container runs as root, so it can write the runner's file commands" \
+  'awk "/^    container:/{on=1;next} on && /^    [a-z]/{exit} on" .github/workflows/renovate.yml | grep -qxF "      options: --user root"'
 for j in renovate/*.json renovate.json templates/renovate.json; do
   check "$j is JSON" 'jq -e . "$j" >/dev/null'
 done

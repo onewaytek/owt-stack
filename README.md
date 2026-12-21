@@ -6188,7 +6188,9 @@ data) turns the base-image digests off too:
 moved by Renovate itself) on the ARC runners, with an installation token minted from
 the GitHub App's `app-client-id` and `app-key` secrets for contents, pull requests,
 issues, workflows and commit statuses (write), checks and Dependabot alerts (read); it
-asks the workflow token for nothing and commits through the API, signed as the App. It
+asks the workflow token for nothing and commits through the API, signed as the App. The
+container runs as root (`options: --user root`): the image's own user cannot write the
+runner's file-command files, so even the first step would fail. It
 renovates every repository the App is installed on that `autodiscover-filter` (a JSON
 list of globs or `/regex/`, `!` negating) admits, one run at a time per calling
 repository, and does nothing (a notice) without the secrets. Renovate's log names
