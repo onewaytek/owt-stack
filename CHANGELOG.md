@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.4](https://github.com/onewaytek/owt-stack/compare/v0.20.3...v0.20.4) (2026-12-22)
+
+
+### Bug Fixes
+
+* **ci:** repin the builder to the sccache 0.21.0 image and keep the pin fresh ([#480](https://github.com/onewaytek/owt-stack/issues/480)) ([e86bbde](https://github.com/onewaytek/owt-stack/commit/e86bbdea1cfc69e11c391005bc85a808fa2c3751))
+
 ## [0.20.3](https://github.com/onewaytek/owt-stack/compare/v0.20.2...v0.20.3) (2026-12-21)
 
 
