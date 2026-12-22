@@ -182,3 +182,18 @@ jobs:
           cosign sign --yes "$IMAGE"
           cosign attest --yes --type spdxjson --predicate "$RUNNER_TEMP/sbom.spdx.json" "$IMAGE"
           rm -rf "$DOCKER_CONFIG"
+
+  # The workflows pin this image by digest (image.yml, image-check.yml), and a pin that lags
+  # a rebuild broke every app's image build: wake the Renovate run, which repins at any
+  # time (renovate/base-images.json), instead of waiting for its next scheduled day.
+  repin:
+    needs: attest
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '"arc-openshift-k8s"') }}
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run renovate-run.yml --ref main
