@@ -48,6 +48,12 @@
   ],
   "packageRules": [
     {
+      "description": "owt-rust-builder is rebuilt by rust-builder.yml, which then dispatches the Renovate run: its digest is repinned the same day, not on the next Monday or Thursday, because a stale pin breaks every app's image build.",
+      "matchPackageNames": ["ghcr.io/onewaytek/owt-rust-builder"],
+      "schedule": ["at any time"],
+      "minimumReleaseAge": null
+    },
+    {
       "description": "The toolchain record is owt-stack's alone: an app's rust-toolchain.toml is a copy of the template and moves with an owt-stack release.",
       "matchRepositories": ["!onewaytek/owt-stack"],
       "matchFileNames": ["rust-toolchain.toml", "templates/rust-toolchain.toml"],

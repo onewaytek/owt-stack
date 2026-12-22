@@ -53,3 +53,37 @@ jobs:
           REUSED: ${{ needs.again.outputs.reused }}
         run: |
           [ "$REUSED" = true ] || { echo "::error::the second check of one tree ran again"; exit 1; }
+
+  # The pinned builder is the container of every app's image build: it must carry the
+  # sccache the workflows pin (SCCACHE_VERSION) and tar. A bump of the version without
+  # the pin (or a pin that lags the builder's Containerfile) fails here, not in an app.
+  pin:
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '"arc-openshift-k8s"') }}
+    timeout-minutes: 5
+    outputs:
+      image: ${{ steps.read.outputs.image }}
+      sccache: ${{ steps.read.outputs.sccache }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: read
+        run: |
+          set -euo pipefail
+          image=$(grep -oP 'default: \Kghcr\.io/onewaytek/owt-rust-builder:1@sha256:[a-f0-9]{64}' .github/workflows/image.yml)
+          sccache=$(sed -n 's/^  SCCACHE_VERSION: "\([0-9.]*\)"$/\1/p' .github/workflows/image.yml)
+          [ -n "$image" ] && [ -n "$sccache" ] || { echo "::error::no builder pin or SCCACHE_VERSION in image.yml"; exit 1; }
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "sccache=$sccache" >> "$GITHUB_OUTPUT"
+  builder:
+    needs: pin
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '"arc-openshift-k8s"') }}
+    timeout-minutes: 5
+    container: ${{ needs.pin.outputs.image }}
+    steps:
+      - env:
+          WANT: ${{ needs.pin.outputs.sccache }}
+        run: |
+          got=$(sccache --version)
+          [ "$got" = "sccache $WANT" ] || { echo "::error::the pinned builder has '$got', the workflows pin sccache $WANT: repin owt-rust-builder"; exit 1; }
+          command -v tar >/dev/null || { echo "::error::the pinned builder has no tar: repin owt-rust-builder"; exit 1; }

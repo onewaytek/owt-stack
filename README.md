@@ -1,5 +1,18 @@
 # owt-stack
 
+**The builder pin, and adopting it.** `image.yml` and `image-check.yml` pin the builder by
+digest (`container`), and the pin must carry the `SCCACHE_VERSION` they pin and `tar`: a
+pin older than that makes the image build's sccache install fail in this container (no
+curl, jq, tar or package manager). `ci.yml`'s `builder` job runs in the pinned image and
+fails a pull request whose pin lacks either, and `scripts/builder-pin-test.sh` (in `just
+ci-config`) keeps one digest and one version across the workflows. After
+`rust-builder.yml` publishes a new `1` it dispatches the Renovate run, which repins at any
+time (not only Monday and Thursday). To raise sccache: change the Containerfile, merge,
+and let the repin pull request carry the new digest and `SCCACHE_VERSION` together.
+**An app gets working image builds only by adopting the release that carries the new
+pin** (`pin-releases` or its own bump to the release's tag): an app on an earlier tag
+still runs the old builder and fails at "Install sccache".
+
 An opinionated stack used as a base for One Way Tek projects:
 Rust, Axum, SQLx on Postgres, Redis, Askama, htmx and Tailwind, deployed to OpenShift.
 

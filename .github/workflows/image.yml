@@ -113,7 +113,7 @@ on:
           are there already); no step needs tar, curl or awk. The scan job checks that the
           base image's glibc is at least the one the binary links against.
         type: string
-        default: ghcr.io/onewaytek/owt-rust-builder:1@sha256:a0861bc964ff19c1fe9cf3bf7ad8cee4fb9fd054060196cb49a3866df4555fa7
+        default: ghcr.io/onewaytek/owt-rust-builder:1@sha256:655fe5cc89f6066412d6f38124aac234772b3a5d8c57f6e06ff706e387a09f2d
       sccache-redis:
         description: As in rust-ci.yml; empty for no sccache.
         type: string
