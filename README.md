@@ -2601,7 +2601,8 @@ accounts a one-time sign-in link, or have staff enroll them. The TOTP secret in
 supply a `SecretSealer` that encrypts it with a key the database does not hold
 (`owt-crypt`'s, say). The stored value carries a format byte and the sealer's key id, so
 keys rotate (a secret sealed under an older id is opened with it and resealed at its next
-use). The default, `Unsealed`, stores it in the clear, marked plain, and logs a warning; it is
+use). The default, `Unsealed`, stores it in the clear, marked plain, and logs a warning the first time it seals or opens a
+secret (not when `Mfa::new` runs, so a service that sets a real sealer never sees it); it is
 for development, and a release build (no `debug_assertions`) refuses it: enrolling, and
 signing in with a factor it stored, fail as a fault until a real sealer is set. A plain row is
 accepted and sealed at its next use once one is, so adopting one later locks nobody out. Then turn `Mfa::accept_plaintext(false)` on once
