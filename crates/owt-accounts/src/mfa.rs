@@ -376,6 +376,22 @@ fn refuse_unsealed() -> Result<(), MfaError> {
     }
 }
 
+/// Say once per process, through `once`, that secrets are stored unsealed: only where
+/// `plaintext` says the sealer in effect stores them in the clear.
+fn warn_unsealed(once: &Once, plaintext: bool) {
+    if plaintext {
+        once.call_once(|| {
+            tracing::warn!("TOTP secrets are stored unsealed: set Mfa::sealer before production");
+        });
+    }
+}
+
+/// [`warn_unsealed`] for the process: the sealer in effect stores secrets in the clear.
+fn warn_unsealed_once() {
+    static WARN: Once = Once::new();
+    warn_unsealed(&WARN, true);
+}
+
 impl SecretSealer for Unsealed {
     #[allow(clippy::unnecessary_literal_bound)] // the trait's signature
     fn key_id(&self) -> &str {
@@ -831,10 +847,6 @@ impl Mfa {
     /// ([`Unsealed`]), which a release build refuses: set [`sealer`](Self::sealer).
     #[must_use]
     pub fn new(issuer: impl Into<String>) -> Self {
-        static WARN: Once = Once::new();
-        WARN.call_once(|| {
-            tracing::warn!("TOTP secrets are stored unsealed: set Mfa::sealer before production");
-        });
         Self {
             issuer: issuer.into(),
             sealer: Arc::new(Unsealed),
@@ -1006,6 +1018,7 @@ impl Mfa {
     fn pack(&self, secret: &Secret, account: i64) -> Result<Vec<u8>, MfaError> {
         if self.sealer.is_plaintext() {
             refuse_unsealed()?;
+            warn_unsealed_once();
             let mut out = vec![0u8];
             out.extend_from_slice(secret.as_bytes());
             return Ok(out);
@@ -1031,6 +1044,7 @@ impl Mfa {
             Some(0) if self.sealer.is_plaintext() || self.accept_plaintext => {
                 if self.sealer.is_plaintext() {
                     refuse_unsealed()?;
+                    warn_unsealed_once();
                 }
                 (
                     Zeroizing::new(stored[1..].to_vec()),
@@ -1661,4 +1675,67 @@ async fn replace_codes(
             .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    struct Count(Arc<AtomicUsize>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Count {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if *event.metadata().level() == tracing::Level::WARN {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    fn count_warnings(run: impl FnOnce()) -> usize {
+        let n = Arc::new(AtomicUsize::new(0));
+        let subscriber = tracing_subscriber::registry().with(Count(n.clone()));
+        tracing::subscriber::with_default(subscriber, run);
+        n.load(Ordering::SeqCst)
+    }
+
+    #[test]
+    fn building_with_a_real_sealer_logs_no_warning() {
+        struct Real;
+        impl SecretSealer for Real {
+            #[allow(clippy::unnecessary_literal_bound)] // the trait's signature
+            fn key_id(&self) -> &str {
+                "k1"
+            }
+            fn seal(&self, p: &[u8], _: &[u8]) -> anyhow::Result<Vec<u8>> {
+                Ok(p.to_vec())
+            }
+            fn open(&self, _: &str, s: &[u8], _: &[u8]) -> anyhow::Result<Vec<u8>> {
+                Ok(s.to_vec())
+            }
+        }
+        let once = Once::new();
+        let n = count_warnings(|| {
+            let mfa = Mfa::new("myapp").sealer(Real);
+            warn_unsealed(&once, mfa.sealer.is_plaintext());
+        });
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn building_without_a_sealer_warns_once() {
+        let once = Once::new();
+        let n = count_warnings(|| {
+            let mfa = Mfa::new("myapp");
+            for _ in 0..3 {
+                warn_unsealed(&once, mfa.sealer.is_plaintext());
+            }
+        });
+        assert_eq!(n, 1);
+    }
 }
