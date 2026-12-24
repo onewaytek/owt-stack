@@ -1,0 +1,5 @@
+name: myapp
+namespace: myapp
+image: {repository: ghcr.io/onewaytek/myapp, digest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", version: 1.2.3}
+postgresMajor: "18"
+podDisruptionBudget: {enabled: true, maxUnavailable: "25%"}

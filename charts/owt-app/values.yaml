@@ -63,6 +63,19 @@ database:
   name: ""
   owner: ""
   appSecret: ""
+  # The `<prefix>_runtime` entry of spec.managed.roles. CNPG revokes memberships it does
+  # not manage, so an app whose runtime role was granted others (row-level security
+  # may depend on them) lists them in `inRoles`. `connectionLimit` empty sets none.
+  runtimeRole:
+    inherit: true
+    inRoles: []
+    connectionLimit: ""
+  # More spec.managed.roles, each as CNPG has them (name, ensure, login, inherit,
+  # inRoles, connectionLimit, passwordSecret, ...), after the runtime role.
+  extraRoles: []
+  # The Cluster's bootstrap.initdb.postInitApplicationSQL: statements run once, in the
+  # app's database, as the owner, when the cluster is first created. Empty sets none.
+  postInitApplicationSQL: []
 
 backup:
   snapshotClass: lvms-vg1        # SNAPSHOT_CLASS
@@ -89,6 +102,15 @@ extraVolumeMounts: []
 # (optionally `command`), with migrate's environment, mounts, resources and security
 # context: an idempotent seeding step, for example.
 extraInitContainers: []
+migrate:
+  # Appended to the migrate init container's args: `[migrate, ...extraArgs]`.
+  extraArgs: []
+# A PodDisruptionBudget for the app's pods when enabled: set minAvailable or
+# maxUnavailable (a number or a percentage), not both.
+podDisruptionBudget:
+  enabled: false
+  minAvailable: ""
+  maxUnavailable: ""
   # - name: seed
   #   args: [seed]
 # The app container's lifecycle.preStop, as Kubernetes has it, for example an exec that
