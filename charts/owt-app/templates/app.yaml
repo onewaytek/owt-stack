@@ -215,6 +215,7 @@ spec:
     - {name: http, port: 80, targetPort: http}
     # Scraped in-cluster only; no Route points here.
     - {name: metrics, port: 9464, targetPort: metrics}
+{{- if .Values.route.enabled }}
 ---
 apiVersion: route.openshift.io/v1
 kind: Route
@@ -236,6 +237,7 @@ spec:
   httpHeaders:
     {{- toYaml . | nindent 4 }}
   {{- end }}
+{{- end }}
 {{- range .Values.extraRoutes }}
 ---
 apiVersion: route.openshift.io/v1

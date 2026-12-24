@@ -35,7 +35,7 @@ spec:
     size: {{ .Values.database.size }}
     storageClass: {{ .Values.database.storageClass }}
   enableSuperuserAccess: false
-  {{- if or .Values.database.parameters .Values.database.sharedPreloadLibraries }}
+  {{- if or .Values.database.parameters .Values.database.sharedPreloadLibraries .Values.database.pgHba }}
   postgresql:
     {{- with .Values.database.parameters }}
     parameters:
@@ -45,6 +45,10 @@ spec:
     {{- end }}
     {{- with .Values.database.sharedPreloadLibraries }}
     shared_preload_libraries:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    {{- with .Values.database.pgHba }}
+    pg_hba:
       {{- toYaml . | nindent 6 }}
     {{- end }}
   {{- end }}
@@ -210,11 +214,13 @@ spec:
     matchLabels: {app: "{{ $name }}"}
   policyTypes: [Ingress]
   ingress:
+    {{- if .Values.route.enabled }}
     # The router.
     - from:
         - namespaceSelector:
             matchLabels: {policy-group.network.openshift.io/ingress: ""}
       ports: [{port: http}]
+    {{- end }}
     # Prometheus.
     - from:
         - namespaceSelector:

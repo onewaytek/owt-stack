@@ -196,6 +196,13 @@
             "type": "string",
             "minLength": 1
           }
+        },
+        "pgHba": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         }
       },
       "additionalProperties": false
@@ -470,6 +477,13 @@
         "internetCIDR": {
           "type": "string",
           "minLength": 1
+        },
+        "internetExcept": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         }
       },
       "additionalProperties": false
@@ -765,6 +779,15 @@
     },
     "routeHttpHeaders": {
       "type": "object"
+    },
+    "route": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
     },
     "extraRoutes": {
       "type": "array",

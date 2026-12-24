@@ -1,0 +1,16 @@
+name: myapp
+namespace: myapp
+image: {repository: ghcr.io/onewaytek/myapp, digest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", version: 1.2.3}
+postgresMajor: "18"
+route: {enabled: false}
+extraRoutes:
+  - {name: lan, host: lan.myapp.example.com}
+egress:
+  enabled: true
+  internetExcept: [10.0.0.0/8, 192.168.0.0/16]
+jobs:
+  - {name: inherits, schedule: "0 * * * *", args: [run]}
+  - {name: own, schedule: "0 * * * *", args: [run], internetCIDR: 10.0.0.0/8}
+database:
+  pgHba:
+    - hostnossl all all all reject
