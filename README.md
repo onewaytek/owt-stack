@@ -8343,6 +8343,16 @@ What only the chart has:
     values quoted as strings) and `database.sharedPreloadLibraries`.
   - `extraRoutes[]` (`name`, `host`, optionally `timeout`, by default `routeTimeout`):
     more Routes, `<name>-<entry>`, to the app's Service with the main Route's TLS.
+  - `route.enabled` (by default true): false renders neither the main Route nor the app
+    NetworkPolicy's ingress rule that admits the OpenShift router
+    (`policy-group.network.openshift.io/ingress`), so an app reached only through its
+    tunnel is not reachable through the router. `extraRoutes` are unaffected.
+  - `egress.internetExcept[]` (by default none): CIDRs under the internet `ipBlock`'s
+    `except` in `<name>-egress` and in each job's egress that inherits `internetCIDR`
+    (a job with its own `internetCIDR` gets none), for example the private ranges
+    `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16`. Each must lie within the CIDR.
+  - `database.pgHba[]` (by default none): the Cluster's `spec.postgresql.pg_hba`, for
+    example `hostnossl all all all reject`.
   - `database.runtimeRole` (`inherit`, by default true; `inRoles`, by default none;
     `connectionLimit`, by default unset): the `<prefix>_runtime` entry of the Cluster's
     `spec.managed.roles`. CNPG revokes the memberships of a managed role that it does not

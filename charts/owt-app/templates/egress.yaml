@@ -5,9 +5,9 @@ lose every other egress the moment this applies.
 */ -}}
 {{- if .Values.egress.enabled }}
 {{- $name := include "owt.name" . -}}
-{{- $pods := list (dict "pod" $name "cidr" .Values.egress.internetCIDR) -}}
+{{- $pods := list (dict "pod" $name "cidr" .Values.egress.internetCIDR "except" .Values.egress.internetExcept) -}}
 {{- range .Values.jobs }}
-{{- $pods = append $pods (dict "pod" (printf "%s-%s" $name .name) "cidr" (.internetCIDR | default $.Values.egress.internetCIDR)) -}}
+{{- $pods = append $pods (dict "pod" (printf "%s-%s" $name .name) "cidr" (.internetCIDR | default $.Values.egress.internetCIDR) "except" (ternary $.Values.egress.internetExcept (list) (empty .internetCIDR))) -}}
 {{- end }}
 {{- range $pods }}
 ---
@@ -41,7 +41,12 @@ spec:
       ports: [{port: 6379}]
     # HTTPS to the internet (and to the cluster's Routes, at the router's address).
     - to:
-        - ipBlock: {cidr: "{{ .cidr }}"}
+        - ipBlock:
+            cidr: "{{ .cidr }}"
+            {{- with .except }}
+            except:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
       ports: [{port: 443}]
 {{- end }}
 {{- end }}

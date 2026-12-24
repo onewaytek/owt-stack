@@ -52,6 +52,9 @@ database:
   parameters: {}
   # spec.postgresql.shared_preload_libraries, for example [auto_explain].
   sharedPreloadLibraries: []
+  # The Cluster's spec.postgresql.pg_hba (rules CNPG puts before its own), for example
+  # ["hostnossl all all all reject"]. Empty sets none.
+  pgHba: []
   # The Cluster's spec.resources as Kubernetes has them. CNPG refuses requests.memory
   # below shared_buffers, so an app that raises that in `parameters` raises this too.
   resources:
@@ -120,6 +123,12 @@ podDisruptionBudget:
 lifecycle: {}
   # preStop:
   #   exec: {command: [/bin/sh, -c, "myapp drain; sleep 20"]}
+# The app's own Route, and the app NetworkPolicy's ingress rule that admits the
+# OpenShift router. False renders neither: an app reached only through its tunnel is
+# not reachable through the router. `extraRoutes` are unaffected.
+route:
+  enabled: true
+
 # More Routes to the app's Service, each `<name>-<entry name>` with the main Route's
 # TLS settings and the host given; `timeout` defaults to routeTimeout.
 extraRoutes: []
@@ -186,6 +195,10 @@ tunnel:
 egress:
   enabled: false
   internetCIDR: 0.0.0.0/0  # INTERNET_CIDR
+  # CIDRs the internet ipBlock excludes (its `except`), for example the private ranges
+  # [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]; each lies within the block's CIDR.
+  # Applies to the app's policy and to each job that does not set its own internetCIDR.
+  internetExcept: []
 
 # The cluster's DNS, for the tunnel's and egress's policies.
 dns:

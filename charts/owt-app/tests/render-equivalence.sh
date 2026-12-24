@@ -270,4 +270,26 @@ holds "a budget with maxUnavailable" "$here/pdb-percent.yaml" \
 refuses "a runtime role limit that is not a number" "connectionLimit" -f "$base" --set database.runtimeRole.connectionLimit=many
 refuses "an extra role without a name" "name" -f "$base" --set-json database.extraRoles='[{"login":true}]'
 refuses "a budget percentage that is not one" "minAvailable" -f "$base" --set podDisruptionBudget.minAvailable=half
+holds "defaults leave the route, egress and pg_hba options out" "$base" \
+  '[.[] | select(.kind == "Route")] | length == 1' \
+  '.[] | select(.kind == "NetworkPolicy" and .metadata.name == "myapp") | .spec.ingress
+     | length == 2 and any(.[]; .from[0].namespaceSelector.matchLabels
+       == {"policy-group.network.openshift.io/ingress": ""})' \
+  '.[] | select(.kind == "Cluster") | .spec | has("postgresql") | not'
+holds "hardening options" "$here/hardening.yaml" \
+  '[.[] | select(.kind == "Route") | .metadata.name] == ["myapp-lan"]' \
+  '.[] | select(.kind == "NetworkPolicy" and .metadata.name == "myapp") | .spec.ingress
+     | length == 1 and (tostring | contains("policy-group.network.openshift.io") | not)' \
+  '.[] | select(.kind == "NetworkPolicy" and .metadata.name == "myapp-egress")
+     | .spec.egress[-1].to[0].ipBlock
+     == {cidr: "0.0.0.0/0", except: ["10.0.0.0/8", "192.168.0.0/16"]}' \
+  '.[] | select(.kind == "NetworkPolicy" and .metadata.name == "myapp-inherits-egress")
+     | .spec.egress[-1].to[0].ipBlock
+     == {cidr: "0.0.0.0/0", except: ["10.0.0.0/8", "192.168.0.0/16"]}' \
+  '.[] | select(.kind == "NetworkPolicy" and .metadata.name == "myapp-own-egress")
+     | .spec.egress[-1].to[0].ipBlock == {cidr: "10.0.0.0/8"}' \
+  '.[] | select(.kind == "Cluster") | .spec.postgresql.pg_hba == ["hostnossl all all all reject"]'
+refuses "an except that is not a list" "internetExcept" -f "$base" --set egress.internetExcept=10.0.0.0/8
+refuses "a pg_hba that is not a list" "pgHba" -f "$base" --set database.pgHba=reject
+refuses "route.enabled that is not a boolean" "enabled" -f "$base" --set route.enabled=maybe
 exit "$failed"
