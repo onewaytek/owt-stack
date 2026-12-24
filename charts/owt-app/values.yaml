@@ -102,6 +102,8 @@ extraVolumeMounts: []
 # (optionally `command`), with migrate's environment, mounts, resources and security
 # context: an idempotent seeding step, for example.
 extraInitContainers: []
+  # - name: seed
+  #   args: [seed]
 migrate:
   # Appended to the migrate init container's args: `[migrate, ...extraArgs]`.
   extraArgs: []
@@ -111,8 +113,6 @@ podDisruptionBudget:
   enabled: false
   minAvailable: ""
   maxUnavailable: ""
-  # - name: seed
-  #   args: [seed]
 # The app container's lifecycle.preStop, as Kubernetes has it, for example an exec that
 # signals a socket drain and then sleeps. It runs before SIGTERM and counts against
 # terminationGracePeriodSeconds, so that must exceed the preStop's time plus the app's
