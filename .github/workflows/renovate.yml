@@ -88,7 +88,7 @@ jobs:
     runs-on: ${{ fromJSON(vars.RUNS_ON || '"arc-openshift-k8s"') }}
     timeout-minutes: 120
     container:
-      image: ghcr.io/renovatebot/renovate:45.43.8@sha256:5e0094e6475f75c880fe4f9d8576b2ca9a9944e186e1cf5ebf4864e14325edcf
+      image: ghcr.io/renovatebot/renovate:45.45.3@sha256:87939d14a09bd12fb0ce508e7ec9dfe8b69c4be417cf356ae94440b22edbf720
       # The image's user is not root, and the runner creates its file-command files
       # (GITHUB_OUTPUT, GITHUB_ENV) as its own uid: as that user the first step fails with
       # "Permission denied". The job's only process is Renovate, with package scripts off.
@@ -110,7 +110,7 @@ jobs:
       - name: Mint the App's token
         id: token
         if: ${{ steps.app.outputs.ok == 'true' }}
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.app-client-id }}
           private-key: ${{ secrets.app-key }}

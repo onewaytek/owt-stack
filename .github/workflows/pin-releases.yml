@@ -96,11 +96,11 @@ jobs:
       YQ_VERSION: v4.55.1
       YQ_SHA256: 6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9
       # The ARC runner image has no gh (release.yml): installed here, pinned.
-      GH_VERSION: 2.107.0
-      GH_SHA256: 3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270
+      GH_VERSION: 2.108.0
+      GH_SHA256: 09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e
       # cosign's release binary, checked against its SHA-256 as image.yml installs it.
-      COSIGN_VERSION: "3.1.6"
-      COSIGN_SHA256: 318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6
+      COSIGN_VERSION: "3.1.7"
+      COSIGN_SHA256: 51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe
     steps:
       - name: Check the inputs
         id: inputs
