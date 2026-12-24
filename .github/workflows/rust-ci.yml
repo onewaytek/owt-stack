@@ -881,7 +881,7 @@ jobs:
         # tool without one fails here instead of being compiled from the shared index.
         with:
           # templates/justfile's `setup` pins the same cargo-audit (and sqlx-cli).
-          tool: just@1.60.0,cargo-audit@0.23.0
+          tool: just@1.59.0,cargo-audit@0.23.0
           fallback: none
       # sqlx publishes no binaries, so sqlx-cli is built: under a cargo home and a
       # target of this job's own, from crates.io afresh, with the checkout's
