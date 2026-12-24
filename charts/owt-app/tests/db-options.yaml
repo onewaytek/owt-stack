@@ -1,0 +1,25 @@
+name: myapp
+namespace: myapp
+image: {repository: ghcr.io/onewaytek/myapp, digest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", version: 1.2.3}
+postgresMajor: "18"
+migrate:
+  extraArgs: [--allow-baseline, --verbose]
+podDisruptionBudget: {enabled: true, minAvailable: 1}
+database:
+  runtimeRole:
+    inherit: false
+    inRoles: [myapp_reader]
+    connectionLimit: 20
+  extraRoles:
+    - name: myapp_reader
+      ensure: present
+      login: false
+      inherit: true
+    - name: myapp_batch
+      login: true
+      inRoles: [myapp_reader]
+      connectionLimit: 5
+      passwordSecret: {name: myapp-db-batch}
+  postInitApplicationSQL:
+    - CREATE EXTENSION IF NOT EXISTS pgcrypto
+    - "GRANT CONNECT ON DATABASE myapp TO myapp_reader"

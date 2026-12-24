@@ -140,6 +140,56 @@
           "type": "string",
           "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?)?$"
         },
+        "runtimeRole": {
+          "type": "object",
+          "properties": {
+            "inherit": {
+              "type": "boolean"
+            },
+            "inRoles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "connectionLimit": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": -1
+                },
+                {
+                  "type": "string",
+                  "maxLength": 0
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "extraRoles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "postInitApplicationSQL": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
         "sharedPreloadLibraries": {
           "type": "array",
           "items": {
@@ -662,6 +712,41 @@
         },
         "additionalProperties": false
       }
+    },
+    "migrate": {
+      "type": "object",
+      "properties": {
+        "extraArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "podDisruptionBudget": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "minAvailable": {
+          "type": [
+            "integer",
+            "string"
+          ],
+          "pattern": "^([0-9]+%?)?$"
+        },
+        "maxUnavailable": {
+          "type": [
+            "integer",
+            "string"
+          ],
+          "pattern": "^([0-9]+%?)?$"
+        }
+      },
+      "additionalProperties": false
     },
     "lifecycle": {
       "type": "object",

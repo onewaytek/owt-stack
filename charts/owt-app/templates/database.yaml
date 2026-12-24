@@ -27,6 +27,10 @@ spec:
       {{- with .Values.database.appSecret }}
       secret: {name: {{ . | quote }}}
       {{- end }}
+      {{- with .Values.database.postInitApplicationSQL }}
+      postInitApplicationSQL:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
   storage:
     size: {{ .Values.database.size }}
     storageClass: {{ .Values.database.storageClass }}
@@ -50,8 +54,18 @@ spec:
       - name: {{ include "owt.rolePrefix" . }}_runtime
         ensure: present
         login: true
-        inherit: true
+        inherit: {{ .Values.database.runtimeRole.inherit }}
+        {{- with .Values.database.runtimeRole.inRoles }}
+        inRoles:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+        {{- if ne (toString .Values.database.runtimeRole.connectionLimit) "" }}
+        connectionLimit: {{ .Values.database.runtimeRole.connectionLimit }}
+        {{- end }}
         passwordSecret: {name: "{{ $db }}-runtime"}
+      {{- range .Values.database.extraRoles }}
+      - {{- toYaml . | nindent 8 }}
+      {{- end }}
   resources:
     {{- include "owt.dbResources" . | trim | nindent 4 }}
   backup:

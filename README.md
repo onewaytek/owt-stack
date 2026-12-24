@@ -8343,6 +8343,21 @@ What only the chart has:
     values quoted as strings) and `database.sharedPreloadLibraries`.
   - `extraRoutes[]` (`name`, `host`, optionally `timeout`, by default `routeTimeout`):
     more Routes, `<name>-<entry>`, to the app's Service with the main Route's TLS.
+  - `database.runtimeRole` (`inherit`, by default true; `inRoles`, by default none;
+    `connectionLimit`, by default unset): the `<prefix>_runtime` entry of the Cluster's
+    `spec.managed.roles`. CNPG revokes the memberships of a managed role that it does not
+    list, so an app deployed before the chart, whose runtime role holds others (row-level
+    security can depend on them), lists them in `inRoles`.
+  - `database.extraRoles[]`: more `spec.managed.roles` as CNPG has them (`name`, `ensure`,
+    `login`, `inherit`, `inRoles`, `connectionLimit`, `passwordSecret`, …), after the
+    runtime role.
+  - `database.postInitApplicationSQL[]`: the Cluster's `bootstrap.initdb.postInitApplicationSQL`,
+    statements CNPG runs once when it first creates the database (none by default).
+  - `migrate.extraArgs[]`: appended to the `migrate` init container's args
+    (`[migrate, …extraArgs]`).
+  - `podDisruptionBudget` (`enabled`, by default false; `minAvailable` or
+    `maxUnavailable`, a number or a percentage): a PodDisruptionBudget selecting the
+    app's pods.
   - Adopting an app whose database and Routes predate the chart (every default renders
     what the chart always has, so an existing values file renders unchanged):
     `database.resources` (the Cluster's `requests` and `limits` as Kubernetes has them,

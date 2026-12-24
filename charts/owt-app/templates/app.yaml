@@ -43,7 +43,7 @@ spec:
       initContainers:
         - name: migrate
           image: {{ $image }}
-          args: [migrate]
+          args: {{ concat (list "migrate") .Values.migrate.extraArgs | toJson }}
           envFrom:
             - secretRef: {name: "{{ $name }}-env", optional: true}
             {{- include "owt.settingsRef" . | nindent 12 }}
@@ -257,4 +257,22 @@ spec:
   httpHeaders:
     {{- toYaml . | nindent 4 }}
   {{- end }}
+{{- end }}
+{{- if .Values.podDisruptionBudget.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels: {app: "{{ $name }}"}
+spec:
+  {{- if ne (toString .Values.podDisruptionBudget.minAvailable) "" }}
+  minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
+  {{- end }}
+  {{- if ne (toString .Values.podDisruptionBudget.maxUnavailable) "" }}
+  maxUnavailable: {{ .Values.podDisruptionBudget.maxUnavailable }}
+  {{- end }}
+  selector:
+    matchLabels: {app: "{{ $name }}"}
 {{- end }}

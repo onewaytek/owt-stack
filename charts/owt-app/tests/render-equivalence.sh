@@ -243,4 +243,31 @@ holds "chart features" "$here/features.yaml" \
        and (.spec.initContainers[0].envFrom | last | .configMapRef.name == "myapp-settings")
        and (.spec.containers[0].volumeMounts | any(.mountPath == "/var/lib/myapp/exports"))' \
   '.[] | select(.kind == "ConfigMap" and .metadata.name == "myapp-settings") | .data.PUBLIC_URL == "https://myapp.example.com"'
+holds "defaults leave the database and migrate options out" "$base" \
+  '.[] | select(.kind == "Cluster") | .spec
+     | .managed.roles == [{name: "myapp_runtime", ensure: "present", login: true, inherit: true,
+         passwordSecret: {name: "myapp-db-runtime"}}]
+       and (.bootstrap.initdb | has("postInitApplicationSQL") | not)' \
+  '.[] | select(.kind == "Deployment") | .spec.template.spec.initContainers[0].args == ["migrate"]' \
+  '[.[] | select(.kind == "PodDisruptionBudget")] | length == 0'
+holds "database, migrate and disruption budget options" "$here/db-options.yaml" \
+  '.[] | select(.kind == "Cluster") | .spec
+     | .managed.roles == [
+         {name: "myapp_runtime", ensure: "present", login: true, inherit: false,
+          inRoles: ["myapp_reader"], connectionLimit: 20, passwordSecret: {name: "myapp-db-runtime"}},
+         {name: "myapp_reader", ensure: "present", login: false, inherit: true},
+         {name: "myapp_batch", login: true, inRoles: ["myapp_reader"], connectionLimit: 5,
+          passwordSecret: {name: "myapp-db-batch"}}]
+       and .bootstrap.initdb.postInitApplicationSQL
+         == ["CREATE EXTENSION IF NOT EXISTS pgcrypto", "GRANT CONNECT ON DATABASE myapp TO myapp_reader"]' \
+  '.[] | select(.kind == "Deployment") | .spec.template.spec.initContainers[0].args
+     == ["migrate", "--allow-baseline", "--verbose"]' \
+  '.[] | select(.kind == "PodDisruptionBudget")
+     | .metadata.name == "myapp" and .spec.minAvailable == 1 and (.spec | has("maxUnavailable") | not)
+       and .spec.selector.matchLabels == {app: "myapp"}'
+holds "a budget with maxUnavailable" "$here/pdb-percent.yaml" \
+  '.[] | select(.kind == "PodDisruptionBudget") | .spec.maxUnavailable == "25%" and (.spec | has("minAvailable") | not)'
+refuses "a runtime role limit that is not a number" "connectionLimit" -f "$base" --set database.runtimeRole.connectionLimit=many
+refuses "an extra role without a name" "name" -f "$base" --set-json database.extraRoles='[{"login":true}]'
+refuses "a budget percentage that is not one" "minAvailable" -f "$base" --set podDisruptionBudget.minAvailable=half
 exit "$failed"
