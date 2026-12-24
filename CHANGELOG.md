@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.20.5](https://github.com/onewaytek/owt-stack/compare/v0.20.4...v0.20.5) (2026-12-24)
+
+
+### Features
+
+* **chart:** add route.enabled, egress.internetExcept and database.pgHba ([#485](https://github.com/onewaytek/owt-stack/issues/485)) ([db46e3f](https://github.com/onewaytek/owt-stack/commit/db46e3f238462f6f60ccde7a3ca12e8b56de79ab))
+* **chart:** add runtime role, extra roles, initdb SQL, migrate args and a budget ([#484](https://github.com/onewaytek/owt-stack/issues/484)) ([7e92912](https://github.com/onewaytek/owt-stack/commit/7e929124ea05bdfd1efbe242b8073645cbc1e1d7))
+
+
+### Bug Fixes
+
+* **accounts:** warn about unsealed TOTP secrets only where no sealer is set ([#482](https://github.com/onewaytek/owt-stack/issues/482)) ([2b45ef0](https://github.com/onewaytek/owt-stack/commit/2b45ef06ce87bea3719181195d62117961768646))
+* **deps:** weekly update 2026-12-24 ([#486](https://github.com/onewaytek/owt-stack/issues/486)) ([2f05e20](https://github.com/onewaytek/owt-stack/commit/2f05e20cdd458131c6935e567ef5baf6f85c7627))
+
 ## [0.20.4](https://github.com/onewaytek/owt-stack/compare/v0.20.3...v0.20.4) (2026-12-22)
 
 
