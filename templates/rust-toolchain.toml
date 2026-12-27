@@ -12,7 +12,7 @@
 # request; `just check` fails when the two part. A repository whose update to the newest
 # rustc causes trouble keeps an older channel with a line
 # `# hold: <channel> because <reason> (card <id>)` here.
-# image: registry.access.redhat.com/hi/rust:1@sha256:d1c0b9a0e95d03d5df044994a0a5160004affb1f516d422506efac7fade66304
+# image: registry.access.redhat.com/hi/rust:1@sha256:18c05c9252f512f00750b39772bd92946b6de5ccc8e4fe805fda5ff63081b687
 [toolchain]
 channel = "1.100.1"
 components = ["clippy", "rustfmt"]
