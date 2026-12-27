@@ -23,7 +23,7 @@
 FROM registry.access.redhat.com/hi/nodejs:22@sha256:d995b21cb8a6a0b900aaf4f3981504077eed19d326836ba8e57e621105d82350 AS node
 
 # The version the workflows pin (image.yml, image-check.yml, rust-ci.yml).
-FROM registry.access.redhat.com/hi/rust:1@sha256:be7060e2f8829b27498ef61ae43cb910e3f346a2e4a8f650ac30d44e6a5e90ec AS cargo-tools
+FROM registry.access.redhat.com/hi/rust:1@sha256:18c05c9252f512f00750b39772bd92946b6de5ccc8e4fe805fda5ff63081b687 AS cargo-tools
 RUN cargo install --locked --root /out sccache@0.21.0
 
 # tar, gzip and xz with the shared libraries they load, except glibc's, which the final
@@ -39,7 +39,7 @@ RUN mkdir -p /out/bin /out/lib \
       esac; \
     done
 
-FROM registry.access.redhat.com/hi/rust:1@sha256:be7060e2f8829b27498ef61ae43cb910e3f346a2e4a8f650ac30d44e6a5e90ec
+FROM registry.access.redhat.com/hi/rust:1@sha256:18c05c9252f512f00750b39772bd92946b6de5ccc8e4fe805fda5ff63081b687
 
 ENV npm_config_allow_git=root
 
