@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.6](https://github.com/onewaytek/owt-stack/compare/v0.20.5...v0.20.6) (2026-12-28)
+
+
+### Features
+
+* **ci:** verify images built by a repository of another name in pin-releases ([#488](https://github.com/onewaytek/owt-stack/issues/488)) ([0d1b0ea](https://github.com/onewaytek/owt-stack/commit/0d1b0ea05d110a1944fde31da4d713277173930f))
+
 ## [0.20.5](https://github.com/onewaytek/owt-stack/compare/v0.20.4...v0.20.5) (2026-12-24)
 
 
