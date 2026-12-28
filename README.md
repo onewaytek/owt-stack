@@ -8481,7 +8481,7 @@ file that runs the required checks; the pin job dispatches it on each pin branch
 so it must accept `workflow_dispatch`.
 
 For every `apps/*/*/target.yaml` it reads `app`, `channel`, `promote`, `variant` (for a
-second build of the same app) and the environment's `image.yaml`, and lists the tags of
+second build of the same app), `repository` (optional, below) and the environment's `image.yaml`, and lists the tags of
 `ghcr.io/<org>/<app>` through the registry API. The candidate is the highest semantic
 version of the environment's channel: `X.Y.Z` for `stable`, `X.Y.Z-rc.N` for `rc`, and
 the same with a `-hsm` suffix for a `variant: hsm` environment. Floating tags (`latest`,
@@ -8498,7 +8498,10 @@ verifies the image: `cosign verify`, keyless, on GitHub's OIDC issuer. `image.ym
 reusable workflow, so the certificate's identity is `<org>/owt-stack`'s `image.yml` (at
 whatever ref the app calls it at) and `<org>/<app>` is the certificate's GitHub workflow
 repository; the check requires both, so only the app's own run of the shared workflow
-passes, never another repository's. An image that does not verify is a warning and
+passes, never another repository's. An image built and signed in a repository of another
+name than its package (one its parent repository builds) sets `repository: <name>` in
+`target.yaml`: the certificate's workflow repository is then `<org>/<name>`, while the
+image is still read from `ghcr.io/<org>/<app>`; the default is `<app>`. An image that does not verify is a warning and
 nothing is pinned; the environment keeps what it runs. cosign is a release binary
 checked against its SHA-256.
 

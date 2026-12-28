@@ -22,7 +22,7 @@ name: Pin releases
 #         validate-workflow: validate.yml
 #
 # For every `apps/*/*/target.yaml` in the calling repository it reads `app`, `channel`,
-# `variant` and the environment's `image.yaml`, lists the tags of ghcr.io/<org>/<app>
+# `variant`, the optional `repository` and the environment's `image.yaml`, lists the tags of ghcr.io/<org>/<app>
 # through the registry API and takes the highest semantic version of the environment's
 # channel (`stable`: X.Y.Z; `rc`: X.Y.Z-rc.N; a `variant: hsm` environment: the same
 # with a `-hsm` suffix). Floating and test tags never count. Only a candidate higher than
@@ -31,9 +31,12 @@ name: Pin releases
 #
 # The candidate's digest is read from its manifest and the image is verified before it is
 # pinned: `cosign verify`, keyless. image.yml is a reusable workflow, so the certificate's
-# identity is <org>/owt-stack's `image.yml` (at the ref the app calls it at) and the app's
-# repository is the certificate's GitHub workflow repository: both are required, so only
-# <org>/<app>'s own run of the shared workflow passes. An image that does not verify is a
+# identity is <org>/owt-stack's `image.yml` (at the ref the app calls it at) and the
+# repository that built the image is the certificate's GitHub workflow repository: both
+# are required, so only that repository's own run of the shared workflow passes. That is
+# <org>/<app> unless target.yaml sets `repository: <name>` (an image built and signed by
+# a repository of another name, such as a parent's); the image is still read from
+# ghcr.io/<org>/<app>. An image that does not verify is a
 # warning and no pin.
 #
 # Every stream gets one ::notice:: line and a job-summary row: the newest verified version,
@@ -232,7 +235,7 @@ jobs:
           # CAND_ANY is 1 when the tag list holds a tag of the stream's channel at all.
           declare -A cand_version=() cand_digest=() cand_any=()
           candidate() {
-            local app=$1 channel=$2 variant=$3 key="$1|$2|$3" re t best="" digest
+            local app=$1 channel=$2 variant=$3 src=$4 key="$1|$2|$3|$4" re t best="" digest
             CAND_VERSION=""; CAND_DIGEST=""
             if [[ -n ${cand_version[$key]+x} ]]; then
               CAND_VERSION=${cand_version[$key]}; CAND_DIGEST=${cand_digest[$key]}; CAND_ANY=${cand_any[$key]}
@@ -260,9 +263,9 @@ jobs:
             if ! cosign verify \
                 --certificate-identity-regexp "^https://github\\.com/$ORG/owt-stack/\\.github/workflows/image\\.yml@" \
                 --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-                --certificate-github-workflow-repository "$ORG/$app" \
+                --certificate-github-workflow-repository "$ORG/$src" \
                 "$REGISTRY/$ORG/$app@$digest" >/dev/null 2>&1; then
-              echo "::warning::$app $best ($digest) is not signed by $ORG/owt-stack's image.yml run for $ORG/$app; nothing pinned"; return 0
+              echo "::warning::$app $best ($digest) is not signed by $ORG/owt-stack's image.yml run for $ORG/$src; nothing pinned"; return 0
             fi
             cand_version[$key]=$best; cand_digest[$key]=$digest
             CAND_VERSION=$best; CAND_DIGEST=$digest
@@ -282,11 +285,13 @@ jobs:
           for t in apps/*/*/target.yaml; do
             app=$(yq '.app // ""' "$t"); channel=$(yq '.channel // ""' "$t")
             variant=$(yq '.variant // ""' "$t"); promote=$(yq '.promote // ""' "$t")
+            src=$(yq '.repository // ""' "$t"); [[ -n $src ]] || src=$app
+            [[ $src =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::$t: repository '$src' is not a repository name"; exit 1; }
             [[ $app =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] || { echo "::error::$t: app '$app' is not a name"; exit 1; }
             [[ $channel == rc || $channel == stable ]] || { echo "::error::$t: channel '$channel' is not rc or stable"; exit 1; }
             [[ -z $variant || $variant =~ ^[a-z0-9]+$ ]] || { echo "::error::$t: variant '$variant' is not a word"; exit 1; }
             [[ $promote == auto || $promote == pr ]] || { echo "::error::$t: promote '$promote'"; exit 1; }
-            streams["$app|$channel|$variant|$promote"]+="$(dirname "$t") "
+            streams["$app|$channel|$variant|$promote|$src"]+="$(dirname "$t") "
           done
           if [[ ${#streams[@]} -eq 0 ]]; then
             echo "::notice::no apps/*/*/target.yaml in $GH_REPO; nothing pinned"
@@ -301,8 +306,8 @@ jobs:
           } >>"$summary"
           urls=()
           while IFS= read -r key; do
-            IFS='|' read -r APP CHANNEL VARIANT promote <<<"$key"
-            candidate "$APP" "$CHANNEL" "$VARIANT"
+            IFS='|' read -r APP CHANNEL VARIANT promote SRC <<<"$key"
+            candidate "$APP" "$CHANNEL" "$VARIANT" "$SRC"
             VERSION=$CAND_VERSION; DIGEST=$CAND_DIGEST
             ENVS=""
             for d in ${streams[$key]}; do
