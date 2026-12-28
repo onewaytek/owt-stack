@@ -92,6 +92,8 @@ case $1 in
     ! grep -qxF "$digest" "$FOREIGN" || cert_repo=myorg/other
     [ "$issuer" = https://token.actions.githubusercontent.com ] || exit 1
     [ -n "$re" ] && [[ $san =~ $re ]] || exit 1
+    alt=$(awk -v d="$digest" '$1 == d { print $2 }' "$CERTREPO" 2>/dev/null || true)
+    [ -z "$alt" ] || cert_repo=$alt
     [ "$repo" = "$cert_repo" ] ;;
   *) echo "fake cosign: unexpected: $*" >&2; exit 1 ;;
 esac
@@ -154,7 +156,7 @@ env_() { # env_ DIR CHANNEL PROMOTE VARIANT VERSION
 )
 
 export PATH="$work/bin:$PATH" GH_LOG="$work/gh.log" PRS="$work/prs" REG="$work/reg" \
-  REG_LOG="$work/curl.log" COSIGN_LOG="$work/cosign.log" UNSIGNED="$work/unsigned" FOREIGN="$work/foreign"
+  REG_LOG="$work/curl.log" COSIGN_LOG="$work/cosign.log" UNSIGNED="$work/unsigned" FOREIGN="$work/foreign" CERTREPO="$work/certrepo"
 export GH_TOKEN=t GH_REPO=o/deployments ORG=myorg VALIDATE=validate.yml REGISTRY=ghcr.io
 export GITHUB_ACTOR=bot SOURCE=https://example.test/run/1 GITHUB_OUTPUT="$work/out" GITHUB_STEP_SUMMARY="$work/summary"
 : >"$PRS"; : >"$GH_LOG"; : >"$REG_LOG"; : >"$COSIGN_LOG"; : >"$UNSIGNED"; : >"$FOREIGN"
@@ -332,6 +334,33 @@ rm "$work/reg/myapp.tags"
 run
 check "an unreadable package is a warning, not a failure" \
   '[ "$RC" = 0 ] && grep -q "^::warning::myapp: cannot list the tags" "$work/run.log"'
+
+# An image whose source repository differs from its name: `repository:` in target.yaml
+# names the certificate's workflow repository; without it the image is refused.
+(
+  cd "$work/seed"; git pull -q origin main
+  mkdir -p apps/svc/prod
+  printf 'app: svc\nchannel: stable\npromote: pr\n' >apps/svc/prod/target.yaml
+  printf 'image:\n  repository: r\n  digest: sha256:old\n  version: 0.1.0\n' >apps/svc/prod/image.yaml
+  git add -A; git commit -q -m svc; git push -q origin main
+)
+settag svc 1.0.0 d
+echo "$(d d) myorg/parent" >"$CERTREPO"
+before=$(wc -l <"$PRS")
+run
+check "an image signed by another repository than its name is refused without repository:" \
+  '[ "$RC" = 0 ] && [ "$(wc -l <"$PRS")" = "$before" ] && grep -q "^::warning::svc 1.0.0 .* run for myorg/svc" "$work/run.log"'
+(cd "$work/seed"; git pull -q origin main; printf 'repository: parent\n' >>apps/svc/prod/target.yaml
+  git commit -q -am "svc repository"; git push -q origin main)
+run
+check "repository: names the certificate's workflow repository, and the image is pinned" \
+  '[ "$RC" = 0 ] && [ "$(wc -l <"$PRS")" = "$((before + 1))" ] && git -C "$work/origin.git" show "refs/heads/deploy-pin/svc-stable-pr-1.0.0:apps/svc/prod/image.yaml" | grep -q "repository: ghcr.io/myorg/svc$" && grep -qF -e "--certificate-github-workflow-repository myorg/parent" "$COSIGN_LOG"'
+(cd "$work/seed"; git pull -q origin main; printf 'repository: "bad/name"\n' >>apps/svc/prod/target.yaml
+  sed -i '/^repository: parent$/d' apps/svc/prod/target.yaml; git commit -q -am "svc bad"; git push -q origin main)
+before=$(wc -l <"$PRS")
+run
+check "a repository that is not a name fails the run and pins nothing" \
+  '[ "$RC" != 0 ] && grep -q "::error::.*repository .* is not a repository name" "$work/run.log" && [ "$(wc -l <"$PRS")" = "$before" ]'
 
 [ "$fails" = 0 ] || { echo "$fails check(s) failed"; exit 1; }
 echo "pin-releases: all checks passed"
