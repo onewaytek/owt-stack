@@ -142,12 +142,14 @@ toolchain:
 # limit; scripts/template-drift.sh and templates/time-lint keep to bash 3.2 too. The app
 # scaffolding's copies of owt-stack's own files (the toolchain pin, the audit ignores,
 # clippy.toml) are those files, and every audit ignore names its crate (owt.just's
-# `audit` applies it by that crate).
+# `audit` applies it by that crate); docs/agent-map.md exists and is under 1000 words.
 ci-config:
     diff -u commitlint.config.mjs <(sed -n "/<<'JS'$/,/^ *JS$/p" .github/workflows/conventional-commits.yml | sed '1d;$d' | sed 's/^          //')
     bash scripts/renovate-test.sh
     bash scripts/builder-pin-test.sh
     bash scripts/timeouts-test.sh
+    test -f docs/agent-map.md
+    [ "$(wc -w < docs/agent-map.md)" -lt 1000 ]
     diff -u .githooks/pre-push templates/githooks/pre-push
     diff -u rust-toolchain.toml templates/rust-toolchain.toml
     diff -u .cargo/audit.toml templates/owt-audit.toml
