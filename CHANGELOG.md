@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.7](https://github.com/onewaytek/owt-stack/compare/v0.20.6...v0.20.7) (2027-01-02)
+
+
+### Bug Fixes
+
+* **deps:** weekly update 2027-01-01 ([#490](https://github.com/onewaytek/owt-stack/issues/490)) ([2e94625](https://github.com/onewaytek/owt-stack/commit/2e946250e30ab906f98facd8472da30f3e34e2f9))
+
 ## [0.20.6](https://github.com/onewaytek/owt-stack/compare/v0.20.5...v0.20.6) (2026-12-28)
 
 
