@@ -1,5 +1,8 @@
 # Working on owt-stack
 
+Agents: read `docs/agent-map.md` (layout, migrations, tests, CI, traps) before your first
+change, and update it in the same pull request as a change that makes it wrong.
+
 Private apps build on this repository, and they learn how to use it from
 `README.md`. So:
 
